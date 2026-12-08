@@ -1,0 +1,12 @@
+{
+  "name": "orca-pixel-bar",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Pixel-art animated Orca cross-session AI Agent status bar for MacBook Touch Bar (powered by tb-slots SDK)",
+  "scripts": {
+    "start": "node src/index.mjs",
+    "demo": "node src/index.mjs --demo",
+    "test": "node --test test/*.test.mjs"
+  }
+}

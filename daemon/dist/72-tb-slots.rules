@@ -1,0 +1,14 @@
+# tb-slots: keep the Touch Bar away from the desktop and start tb-slotsd.
+#
+# Runs after 71-seat.rules (which marks DRM cards as heads of a seat) and
+# before 73-seat-late.rules (which tags devices with their seat).
+
+# The Touch Bar digitizer gets a seat of its own, so the desktop does not use it
+# as a touchscreen; tb-slotsd reads it from there. Exclude virtual devices and
+# keyboards so uinput keyboards stay on seat0 for the desktop session.
+SUBSYSTEM=="input", DEVPATH!="/devices/virtual/*", ENV{ID_INPUT_KEYBOARD}!="1", ATTRS{name}=="*Touch Bar*", ENV{ID_SEAT}="seat-touchbar"
+
+# The Touch Bar panel (the "adp" display pipe on Apple silicon) joins that seat
+# but never heads it, so no compositor or login screen claims it. Its arrival
+# starts tb-slotsd.
+SUBSYSTEM=="drm", KERNEL=="card[0-9]*", DRIVERS=="adp", ENV{ID_SEAT}="seat-touchbar", TAG-="master-of-seat", TAG+="systemd", ENV{SYSTEMD_WANTS}+="tb-slotsd.service"

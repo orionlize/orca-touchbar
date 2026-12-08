@@ -1,0 +1,77 @@
+{
+  "manifestVersion": 2,
+  "id": "pixel-touchbar",
+  "name": "Pixel Touch Bar",
+  "version": "0.1.0",
+  "description": "Pixel-art cross-session AI Agent status bar for MacBook Touch Bar (powered by tb-slotsd).",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.mjs",
+  "contributes": {
+    "statusBarItems": [
+      {
+        "id": "touchbar",
+        "text": "Touch Bar",
+        "icon": "zap",
+        "tooltip": "Orca Pixel Touch Bar (click to toggle Full/Hybrid layout)",
+        "command": "touchbar.toggleFull"
+      }
+    ],
+    "commands": [
+      {
+        "id": "touchbar.toggleFull",
+        "title": "Touch Bar: Toggle Full / Hybrid Layout"
+      },
+      {
+        "id": "touchbar.refresh",
+        "title": "Touch Bar: Refresh Agent Status"
+      }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      }
+    ],
+    "settings": [
+      {
+        "key": "fullBar",
+        "type": "boolean",
+        "default": false,
+        "title": "Full Touch Bar mode",
+        "description": "Take over the entire 2008x60 Touch Bar (otherwise keep native Volume keys on the right)."
+      },
+      {
+        "key": "socketPath",
+        "type": "string",
+        "default": "/run/tb-slots/slots.sock",
+        "title": "tb-slotsd socket path",
+        "description": "Unix socket path of the resident tb-slotsd system service."
+      },
+      {
+        "key": "fps",
+        "type": "number",
+        "default": 8,
+        "title": "Animation FPS",
+        "description": "Touch Bar animation frame rate (1-30)."
+      },
+      {
+        "key": "pollMs",
+        "type": "number",
+        "default": 1200,
+        "title": "Status poll interval (ms)",
+        "description": "Interval in milliseconds for polling active Orca sessions."
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "agent:read"
+    }
+  ]
+}

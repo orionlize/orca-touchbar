@@ -1,0 +1,11 @@
+# Upstream reference clone (separate git repo)
+tiny-dfr/
+
+# Build & runtime artifacts
+target/
+node_modules/
+research/color-test/tb-color-test
+
+# OS / editor noise
+.DS_Store
+*.swp

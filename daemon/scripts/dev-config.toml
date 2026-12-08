@@ -1,0 +1,54 @@
+# Configuration used by scripts/dev-run.sh: matches the original system
+# Touch Bar default media layer (Brightness/Mic/Search/Backlight/Media/Volume).
+# External SDK apps (like orca-pixel-bar) take over dynamically via `set_layout`
+# when active and automatically restore this default Touch Bar when idle.
+
+icon_dirs = ["/etc/tb-slots/icons", "/usr/share/tb-slots/icons", "/usr/share/tiny-dfr"]
+
+[display]
+brightness = 128
+follow_display = true
+dim_after_secs = 30
+off_after_secs = 60
+
+[style]
+font = "Sans Bold 24px"
+outlines = true
+icon_size = 40
+
+[socket]
+path = "/run/tb-slots/slots.sock"
+mode = 0o660
+allow_dynamic_layout = true
+
+[[layer]]
+buttons = [
+    { icon = "brightness_low", key = "BrightnessDown" },
+    { icon = "brightness_high", key = "BrightnessUp" },
+    { icon = "mic_off", key = "MicMute" },
+    { icon = "search", key = "Search" },
+    { icon = "backlight_low", key = "IllumDown" },
+    { icon = "backlight_high", key = "IllumUp" },
+    { icon = "fast_rewind", key = "PreviousSong" },
+    { icon = "play_pause", key = "PlayPause" },
+    { icon = "fast_forward", key = "NextSong" },
+    { icon = "volume_off", key = "Mute" },
+    { icon = "volume_down", key = "VolumeDown" },
+    { icon = "volume_up", key = "VolumeUp" },
+]
+
+[[layer]]
+buttons = [
+    { text = "F1", key = "F1" },
+    { text = "F2", key = "F2" },
+    { text = "F3", key = "F3" },
+    { text = "F4", key = "F4" },
+    { text = "F5", key = "F5" },
+    { text = "F6", key = "F6" },
+    { text = "F7", key = "F7" },
+    { text = "F8", key = "F8" },
+    { text = "F9", key = "F9" },
+    { text = "F10", key = "F10" },
+    { text = "F11", key = "F11" },
+    { text = "F12", key = "F12" },
+]

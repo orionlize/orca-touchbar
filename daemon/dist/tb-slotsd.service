@@ -1,0 +1,36 @@
+[Unit]
+Description=Touch Bar daemon with slots for other programs (tb-slotsd)
+Documentation=file:///usr/local/share/doc/tb-slots/protocol.md
+# Both drive the same panel; never run them together.
+Conflicts=tiny-dfr.service
+
+[Service]
+ExecStart=/usr/local/bin/tb-slotsd
+Restart=always
+RestartSec=2
+# The socket lives here. The daemon starts as root to open the panel, the
+# backlight, uinput and the socket, then drops to nobody:input,video.
+RuntimeDirectory=tb-slots
+RuntimeDirectoryMode=0755
+
+# Hardening that still leaves /dev (DRM, input, uinput) and /sys (backlight)
+# usable. Not set on purpose: ProtectKernelTunables (makes /sys read-only),
+# ProtectClock and PrivateDevices (close off /dev), PrivateNetwork (hides the
+# udev events that announce new keyboards).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

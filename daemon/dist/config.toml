@@ -1,0 +1,81 @@
+# tb-slotsd configuration. Copy to /etc/tb-slots/config.toml and edit;
+# the daemon reloads it automatically when the file is saved.
+#
+# The first [[layer]] is shown by default, the second while Fn is held.
+# A button shows one of: text, icon or slot. A button with none of them is
+# an empty spacer. `width` is how many button widths it takes (default 1).
+# `key` is the key (or list of keys, pressed together) sent when tapped; the
+# names are the variants of https://docs.rs/input-linux/latest/input_linux/enum.Key.html
+#
+# A slot is an area other programs fill over the socket (see docs/protocol.md):
+#   { slot = "agents", width = 6 }
+# and optionally a table to tune it (defaults shown):
+#   [slots.agents]
+#   fallback_text = "agents"   # shown while no program has drawn anything
+#   fallback_icon = "..."      # or an icon instead of the text
+#   outline = false            # grey background behind the fallback
+#   wake = true                # the owner may wake a dimmed Touch Bar
+#   press_feedback = true      # brighten the touched region while pressed
+
+# Directories searched for icon names, in order: "<dir>/<name>.svg" then ".png".
+icon_dirs = ["/etc/tb-slots/icons", "/usr/share/tb-slots/icons", "/usr/share/tiny-dfr"]
+
+[display]
+# Touch Bar brightness when active, 0-255. With follow_display it is scaled by
+# the main display's brightness.
+brightness = 128
+follow_display = true
+# Dim after this many seconds without touches or key presses, turn off later.
+# 0 disables that step.
+dim_after_secs = 30
+off_after_secs = 60
+# Slowly move everything by a few pixels to spread OLED wear.
+pixel_shift = false
+
+[style]
+# Pango font description used for text buttons.
+font = "Sans Bold 24px"
+# Draw the grey rounded background behind buttons.
+outlines = true
+icon_size = 40
+
+[socket]
+path = "/run/tb-slots/slots.sock"
+# Group allowed to connect (in addition to root). Members of it can draw on
+# the Touch Bar and receive touches on slots.
+group = "tb-slots"
+mode = 0o660
+# Allow connected clients to temporarily replace a layer's layout at runtime.
+allow_dynamic_layout = true
+
+[[layer]]
+buttons = [
+    { icon = "brightness_low", key = "BrightnessDown" },
+    { icon = "brightness_high", key = "BrightnessUp" },
+    { icon = "mic_off", key = "MicMute" },
+    { icon = "search", key = "Search" },
+    { icon = "backlight_low", key = "IllumDown" },
+    { icon = "backlight_high", key = "IllumUp" },
+    { icon = "fast_rewind", key = "PreviousSong" },
+    { icon = "play_pause", key = "PlayPause" },
+    { icon = "fast_forward", key = "NextSong" },
+    { icon = "volume_off", key = "Mute" },
+    { icon = "volume_down", key = "VolumeDown" },
+    { icon = "volume_up", key = "VolumeUp" },
+]
+
+[[layer]]
+buttons = [
+    { text = "F1", key = "F1" },
+    { text = "F2", key = "F2" },
+    { text = "F3", key = "F3" },
+    { text = "F4", key = "F4" },
+    { text = "F5", key = "F5" },
+    { text = "F6", key = "F6" },
+    { text = "F7", key = "F7" },
+    { text = "F8", key = "F8" },
+    { text = "F9", key = "F9" },
+    { text = "F10", key = "F10" },
+    { text = "F11", key = "F11" },
+    { text = "F12", key = "F12" },
+]

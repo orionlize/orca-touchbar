@@ -1,0 +1,824 @@
+import { escapeXml } from "./tb-slots-client.mjs";
+import {
+  iconAlert,
+  iconBack,
+  iconCheck,
+  iconCollapse,
+  iconExpand,
+  iconFocusOrca,
+  iconSpark,
+  iconSystem,
+} from "./icons.mjs";
+import { renderMascotSvg, renderToolPixelIcon } from "./pixel-sprite.mjs";
+
+export const STATE_THEME = {
+  working: {
+    bg: "#1A1B20",
+    cardBg: "#1A1B20",
+    border: "#1E2028",
+    accent: "#F59E0B",
+    dot: "#F59E0B",
+    fg: "#F3F4F8",
+    sub: "#A1A6B8",
+    muted: "#8E94AA",
+    badgeBg: "#3A2610",
+    softBg: "#262832",
+    accentW: 3,
+  },
+  waiting: {
+    bg: "#2D1116",
+    cardBg: "#2D1116",
+    border: "#FF4554",
+    accent: "#FF4554",
+    dot: "#FF4554",
+    fg: "#F3F4F8",
+    sub: "#D8B8BC",
+    muted: "#B88C92",
+    badgeBg: "#521720",
+    softBg: "#521720",
+    accentW: 4,
+  },
+  done: {
+    bg: "#102219",
+    cardBg: "#102219",
+    border: "#1E2028",
+    accent: "#34D399",
+    dot: "#34D399",
+    fg: "#F3F4F8",
+    sub: "#A1A6B8",
+    muted: "#8E94AA",
+    badgeBg: "#163827",
+    softBg: "#163827",
+    accentW: 3,
+  },
+  error: {
+    bg: "#2A1215",
+    cardBg: "#2A1215",
+    border: "#1E2028",
+    accent: "#F87171",
+    dot: "#F87171",
+    fg: "#F3F4F8",
+    sub: "#D2B0B3",
+    muted: "#A68488",
+    badgeBg: "#4A1B20",
+    softBg: "#4A1B20",
+    accentW: 3,
+  },
+  idle: {
+    bg: "#141519",
+    cardBg: "#141519",
+    border: "#1E2028",
+    accent: "#6B7280",
+    dot: "#6B7280",
+    fg: "#A1A6B8",
+    sub: "#8E94AA",
+    muted: "#8E94AA",
+    badgeBg: "#23252E",
+    softBg: "#1F212A",
+    accentW: 0,
+  },
+};
+
+const AGENT_BADGE_COLOR = {
+  antigravity: { bg: "#2F1D42", fg: "#D8B4FE" },
+  claude: { bg: "#3D2114", fg: "#FDBA74" },
+  codex: { bg: "#123028", fg: "#6EE7B7" },
+  gemini: { bg: "#152842", fg: "#93C5FD" },
+};
+
+const CTRL_KEY_BG = "#272932";
+const SURFACE_ALT = "#1F212A";
+const DIVIDER_COLOR = "#2A2D38";
+const INFO_COLOR = "#60A5FA";
+const ON_ACCENT_INK = "#0A0B0E";
+
+const MARGIN_Y = 1; // exact match to tiny-dfr & tb-slotsd layout::MARGIN_Y (y=1..59, h=58)
+const GAP = 8;
+const RADIUS = 8; // exact match to tiny-dfr & tb-slotsd bar::RADIUS
+
+export function formatElapsed(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m${String(s % 60).padStart(2, "0")}s`;
+  const h = Math.floor(m / 60);
+  return `${h}h${String(m % 60).padStart(2, "0")}m`;
+}
+
+export function estimateTextWidth(str, fontSize = 13, mono = false) {
+  let w = 0;
+  const asciiFactor = mono ? 0.59 : 0.54;
+  for (const ch of String(str || "")) {
+    const code = ch.codePointAt(0) || 0;
+    w += code > 0x2e80 ? fontSize * 0.99 : fontSize * asciiFactor;
+  }
+  return w;
+}
+
+export function truncateToWidth(str, maxPx, fontSize = 13, mono = false) {
+  const s = String(str || "");
+  if (maxPx <= fontSize) return "";
+  if (estimateTextWidth(s, fontSize, mono) <= maxPx) return s;
+  const ellipsis = "…";
+  const limit = Math.max(0, maxPx - estimateTextWidth(ellipsis, fontSize, mono));
+  const asciiFactor = mono ? 0.59 : 0.54;
+  let acc = 0;
+  let out = "";
+  for (const ch of s) {
+    const code = ch.codePointAt(0) || 0;
+    const cw = code > 0x2e80 ? fontSize * 0.99 : fontSize * asciiFactor;
+    if (acc + cw > limit) break;
+    acc += cw;
+    out += ch;
+  }
+  return out.trimEnd() + ellipsis;
+}
+
+function marqueeOffset(textWidth, boxWidth, timeSec) {
+  const overflow = textWidth - boxWidth;
+  if (overflow <= 6) return 0;
+  const speed = 28;
+  const pause = 1.6;
+  const travel = overflow / speed;
+  const cycle = pause + travel + pause + travel;
+  const t = timeSec % cycle;
+  if (t < pause) return 0;
+  if (t < pause + travel) return (t - pause) * speed;
+  if (t < pause + travel + pause) return overflow;
+  return Math.max(0, overflow - (t - pause - travel - pause) * speed);
+}
+
+function drawAccentCard(
+  defs,
+  vp,
+  { clipId, x, w, cardH, fill, borderColor, borderWidth = 1, borderOpacity = "1", accentColor, accentW = 3 }
+) {
+  defs.push(
+    `<clipPath id="${clipId}"><rect x="${x.toFixed(1)}" y="${MARGIN_Y}" width="${w.toFixed(1)}" height="${cardH}" rx="${RADIUS}"/></clipPath>`
+  );
+  const half = borderWidth / 2;
+  const inner = [
+    `<rect x="${x.toFixed(1)}" y="${MARGIN_Y}" width="${w.toFixed(1)}" height="${cardH}" rx="${RADIUS}" fill="${fill}"/>`,
+  ];
+  if (accentW > 0 && accentColor) {
+    inner.push(
+      `<rect x="${x.toFixed(1)}" y="${MARGIN_Y}" width="${accentW}" height="${cardH}" fill="${accentColor}"/>`
+    );
+  }
+  vp.push(`<g clip-path="url(#${clipId})">${inner.join("")}</g>`);
+  if (borderColor && borderWidth > 0) {
+    vp.push(
+      `<rect x="${(x + half).toFixed(1)}" y="${(MARGIN_Y + half).toFixed(1)}" ` +
+        `width="${(w - borderWidth).toFixed(1)}" height="${(cardH - borderWidth).toFixed(1)}" ` +
+        `rx="${Math.max(1, RADIUS - half).toFixed(1)}" fill="none" ` +
+        `stroke="${borderColor}" stroke-opacity="${borderOpacity}" stroke-width="${borderWidth}"/>`
+    );
+  }
+}
+
+function buildWaitingDetailCard({ defs, sel, selTheme, headline, latestProgress, minRibbonW, cardH, now, pulse }) {
+  return {
+    w: minRibbonW,
+    regionId: "detail_progress",
+    draw: (x, w, vp) => {
+      drawAccentCard(defs, vp, {
+        clipId: "clip_detail_wait",
+        x,
+        w,
+        cardH,
+        fill: selTheme.cardBg,
+        borderColor: selTheme.border,
+        borderWidth: 1.2,
+        borderOpacity: pulse.toFixed(2),
+        accentColor: selTheme.accent,
+        accentW: selTheme.accentW,
+      });
+
+      const badge = AGENT_BADGE_COLOR[sel.agentType] || { bg: selTheme.badgeBg, fg: selTheme.fg };
+      const badgeW = Math.max(44, sel.agentTag.length * 8.5 + 14);
+      const leftX = x + 16;
+      const topY = MARGIN_Y + 7;
+      const toolCat = sel.toolCategory || "execute";
+      const elapsedStr = formatElapsed(now - sel.startedAt);
+      const elapsedW = estimateTextWidth(elapsedStr, 12, true);
+
+      const rightEdgeX = x + w - 16;
+      const usableW = Math.max(200, rightEdgeX - leftX);
+
+      const ctxTitle = sel.worktreeName ? `${sel.title} · ${sel.worktreeName}` : sel.title;
+      const ctxMsg = sel.lastMessage || sel.prompt || "";
+      const hasContext = Boolean((ctxTitle || ctxMsg) && usableW >= 560);
+
+      const desiredPrimaryW = Math.ceil(
+        Math.max(
+          badgeW + 24 + estimateTextWidth(headline, 14, false) + 14 + elapsedW + 12,
+          36 + estimateTextWidth(latestProgress, 13, true)
+        )
+      );
+      const canShowContext = hasContext && usableW - desiredPrimaryW - 28 >= 220;
+      const primaryW = canShowContext ? Math.max(320, desiredPrimaryW) : usableW;
+
+      const primClip = "clip_detail_w_prim";
+      defs.push(
+        `<clipPath id="${primClip}"><rect x="${leftX.toFixed(1)}" y="${MARGIN_Y}" width="${primaryW}" height="${cardH}"/></clipPath>`
+      );
+
+      const headlineX = leftX + badgeW + 24;
+      const maxHeadlinePx = Math.max(80, primaryW - (badgeW + 24) - elapsedW - 14);
+      const fittedHeadline = truncateToWidth(headline, maxHeadlinePx, 14, false);
+      const elapsedX = Math.min(
+        leftX + primaryW - elapsedW,
+        headlineX + estimateTextWidth(fittedHeadline, 14, false) + 12
+      );
+      const fittedProgress = truncateToWidth(latestProgress, primaryW - 36, 13, true);
+
+      vp.push(
+        `<g clip-path="url(#${primClip})">`,
+        `<rect x="${leftX.toFixed(1)}" y="${topY}" width="${badgeW}" height="18" rx="4" fill="${badge.bg}"/>`,
+        `<text x="${(leftX + badgeW / 2).toFixed(1)}" y="${topY + 13}" text-anchor="middle" font-family="Monospace" font-weight="bold" font-size="11" fill="${badge.fg}">${escapeXml(sel.agentTag)}</text>`,
+        iconAlert(leftX + badgeW + 13, topY + 9, selTheme.accent),
+        `<text x="${headlineX.toFixed(1)}" y="${topY + 13.5}" font-family="Sans" font-weight="bold" font-size="14" fill="${selTheme.fg}">${escapeXml(fittedHeadline)}</text>`,
+        `<text x="${elapsedX.toFixed(1)}" y="${topY + 13}" font-family="Monospace" font-weight="bold" font-size="12" fill="${selTheme.accent}">${escapeXml(elapsedStr)}</text>`,
+        renderToolPixelIcon(toolCat, Math.round(leftX), MARGIN_Y + cardH - 23, 2),
+        `<text x="${(leftX + 26).toFixed(1)}" y="${MARGIN_Y + cardH - 8}" font-family="Monospace" font-weight="bold" font-size="13" fill="${selTheme.fg}">${escapeXml(fittedProgress)}</text>`,
+        `</g>`
+      );
+
+      if (canShowContext) {
+        const divX = leftX + primaryW + 14;
+        const ctxX = divX + 14;
+        const ctxW = Math.max(120, rightEdgeX - ctxX);
+        const ctxClip = "clip_detail_w_ctx";
+        defs.push(
+          `<clipPath id="${ctxClip}"><rect x="${ctxX.toFixed(1)}" y="${MARGIN_Y}" width="${ctxW.toFixed(1)}" height="${cardH}"/></clipPath>`
+        );
+        vp.push(
+          `<rect x="${divX.toFixed(1)}" y="${MARGIN_Y + 11}" width="1" height="${cardH - 22}" fill="${selTheme.softBg}"/>`,
+          `<g clip-path="url(#${ctxClip})">`,
+          `<text x="${ctxX.toFixed(1)}" y="${topY + 13}" font-family="Sans" font-weight="bold" font-size="12" fill="${selTheme.fg}">${escapeXml(truncateToWidth(ctxTitle, ctxW - 4, 12, false))}</text>`,
+          `<text x="${ctxX.toFixed(1)}" y="${MARGIN_Y + cardH - 9}" font-family="Sans" font-size="12" fill="${selTheme.sub}">${escapeXml(truncateToWidth(ctxMsg || "等待确认后继续执行", ctxW - 4, 12, false))}</text>`,
+          `</g>`
+        );
+      }
+    },
+  };
+}
+
+function buildLiveDetailCard({
+  defs,
+  sel,
+  selTheme,
+  activeChild,
+  historySteps,
+  headline,
+  latestProgress,
+  minRibbonW,
+  cardH,
+  now,
+}) {
+  const badgeW = Math.max(44, sel.agentTag.length * 8.5 + 14);
+  const elapsedStr = formatElapsed(now - sel.startedAt);
+  const elapsedW = estimateTextWidth(elapsedStr, 12, true);
+  const subChipW = activeChild ? 244 : 0;
+  const stepPillW = 218;
+  const stepGap = 8;
+  const stepsTotalW =
+    historySteps.length > 0 ? historySteps.length * stepPillW + (historySteps.length - 1) * stepGap : 0;
+
+  const rightSectionsW =
+    (subChipW > 0 ? 28 + subChipW : 0) + (stepsTotalW > 0 ? 28 + stepsTotalW : 0);
+  const maxPrimaryW = Math.max(460, minRibbonW - 32);
+  const basePrimaryW = Math.max(460, minRibbonW - 32 - rightSectionsW);
+  const neededPrimaryW = Math.ceil(
+    Math.max(
+      badgeW + 20 + estimateTextWidth(headline, 14, false) + 16 + elapsedW,
+      36 + estimateTextWidth(latestProgress, 13, true)
+    )
+  );
+  const primaryW = Math.min(maxPrimaryW, Math.max(basePrimaryW, neededPrimaryW));
+  const ribbonW = Math.max(minRibbonW, 16 + primaryW + rightSectionsW + 16);
+
+  return {
+    w: ribbonW,
+    regionId: "detail_progress",
+    draw: (x, w, vp) => {
+      drawAccentCard(defs, vp, {
+        clipId: "clip_detail_live",
+        x,
+        w,
+        cardH,
+        fill: selTheme.cardBg,
+        borderColor: selTheme.border,
+        borderWidth: 1,
+        accentColor: selTheme.accent,
+        accentW: selTheme.accentW,
+      });
+
+      const badge = AGENT_BADGE_COLOR[sel.agentType] || { bg: selTheme.badgeBg, fg: selTheme.fg };
+      const leftX = x + 16;
+      const topY = MARGIN_Y + 7;
+      const hasTool = Boolean(sel.toolName);
+      const toolCat = sel.toolCategory || activeChild?.toolCategory || "think";
+
+      // 1) Primary Live Execution Block (grows to fill Touch Bar width before truncating)
+      const primClip = "clip_detail_prim";
+      defs.push(
+        `<clipPath id="${primClip}"><rect x="${leftX.toFixed(1)}" y="${MARGIN_Y}" width="${primaryW}" height="${cardH}"/></clipPath>`
+      );
+      const maxHeadlinePx = Math.max(80, primaryW - (badgeW + 20) - elapsedW - 14);
+      const fittedHeadline = truncateToWidth(headline, maxHeadlinePx, 14, false);
+      const fittedProgress = truncateToWidth(latestProgress, primaryW - 36, 13, true);
+
+      vp.push(
+        `<g clip-path="url(#${primClip})">`,
+        `<rect x="${leftX.toFixed(1)}" y="${topY}" width="${badgeW}" height="18" rx="4" fill="${badge.bg}"/>`,
+        `<text x="${(leftX + badgeW / 2).toFixed(1)}" y="${topY + 13}" text-anchor="middle" font-family="Monospace" font-weight="bold" font-size="11" fill="${badge.fg}">${escapeXml(sel.agentTag)}</text>`,
+        `<circle cx="${(leftX + badgeW + 10).toFixed(1)}" cy="${topY + 9}" r="3.8" fill="${selTheme.dot}"/>`,
+        `<text x="${(leftX + badgeW + 20).toFixed(1)}" y="${topY + 13.5}" font-family="Sans" font-weight="bold" font-size="14" fill="${hasTool ? INFO_COLOR : selTheme.fg}">${escapeXml(fittedHeadline)}</text>`,
+        `<text x="${(leftX + primaryW).toFixed(1)}" y="${topY + 13}" text-anchor="end" font-family="Monospace" font-weight="bold" font-size="12" fill="${selTheme.accent}">${escapeXml(elapsedStr)}</text>`,
+        renderToolPixelIcon(toolCat, Math.round(leftX), MARGIN_Y + cardH - 23, 2),
+        `<text x="${(leftX + 26).toFixed(1)}" y="${MARGIN_Y + cardH - 8}" font-family="Monospace" font-size="13" fill="${selTheme.fg}">${escapeXml(fittedProgress)}</text>`,
+        `</g>`
+      );
+
+      let curX = leftX + primaryW;
+
+      // 2) Active Subagent Chip
+      if (activeChild) {
+        const divX = curX + 14;
+        const chipX = divX + 14;
+        const chipY = MARGIN_Y + 7;
+        const chipH = cardH - 14;
+        const subTitle = `子任务 ×${sel.children?.length || 1} · ${activeChild.statusText}`;
+        const subDetail = activeChild.toolSummary || activeChild.title || "运行中";
+        const subClip = "clip_detail_sub";
+        defs.push(
+          `<clipPath id="${subClip}"><rect x="${chipX.toFixed(1)}" y="${chipY}" width="${subChipW}" height="${chipH}" rx="6"/></clipPath>`
+        );
+
+        vp.push(
+          `<rect x="${divX.toFixed(1)}" y="${MARGIN_Y + 11}" width="1" height="${cardH - 22}" fill="${DIVIDER_COLOR}"/>`,
+          `<g clip-path="url(#${subClip})">`,
+          `<rect x="${chipX.toFixed(1)}" y="${chipY}" width="${subChipW}" height="${chipH}" rx="6" fill="#2F1D42"/>`,
+          iconSpark(chipX + 14, chipY + 13, "#D8B4FE"),
+          `<text x="${(chipX + 25).toFixed(1)}" y="${chipY + 17}" font-family="Sans" font-weight="bold" font-size="12" fill="#D8B4FE">${escapeXml(truncateToWidth(subTitle, subChipW - 32, 12, false))}</text>`,
+          `<text x="${(chipX + 10).toFixed(1)}" y="${chipY + chipH - 7}" font-family="Monospace" font-size="11" fill="#A1A6B8">${escapeXml(truncateToWidth(subDetail, subChipW - 20, 11, true))}</text>`,
+          `</g>`
+        );
+        curX = chipX + subChipW;
+      }
+
+      // 3) Completed Step Timeline Pills
+      if (historySteps.length > 0) {
+        const divX = curX + 14;
+        vp.push(
+          `<rect x="${divX.toFixed(1)}" y="${MARGIN_Y + 11}" width="1" height="${cardH - 22}" fill="${DIVIDER_COLOR}"/>`
+        );
+        let sx = divX + 14;
+        const pillY = MARGIN_Y + 7;
+        const pillH = cardH - 14;
+
+        for (let i = 0; i < historySteps.length; i++) {
+          const step = historySteps[i];
+          const stepClip = `clip_detail_st_${i}`;
+          defs.push(
+            `<clipPath id="${stepClip}"><rect x="${sx.toFixed(1)}" y="${pillY}" width="${stepPillW}" height="${pillH}" rx="6"/></clipPath>`
+          );
+          const ago = step.at ? `${formatElapsed(Math.max(0, now - step.at))} 前` : "";
+          const agoW = ago ? estimateTextWidth(ago, 11, true) + 8 : 0;
+          vp.push(
+            `<g clip-path="url(#${stepClip})">`,
+            `<rect x="${sx.toFixed(1)}" y="${pillY}" width="${stepPillW}" height="${pillH}" rx="6" fill="${SURFACE_ALT}"/>`,
+            iconCheck(sx + 13, pillY + 13, "#34D399"),
+            `<text x="${(sx + 23).toFixed(1)}" y="${pillY + 17}" font-family="Monospace" font-weight="bold" font-size="11" fill="#34D399">${escapeXml(truncateToWidth(step.label, stepPillW - 34 - agoW, 11, true))}</text>`,
+            ago
+              ? `<text x="${(sx + stepPillW - 10).toFixed(1)}" y="${pillY + 16.5}" text-anchor="end" font-family="Monospace" font-size="11" fill="#8E94AA">${escapeXml(ago)}</text>`
+              : "",
+            `<text x="${(sx + 10).toFixed(1)}" y="${pillY + pillH - 7}" font-family="Monospace" font-size="12" fill="#A1A6B8">${escapeXml(truncateToWidth(step.detail, stepPillW - 20, 12, true))}</text>`,
+            `</g>`
+          );
+          sx += stepPillW + stepGap;
+        }
+      }
+    },
+  };
+}
+
+function buildIdleCard({ viewModel, viewportW, cardH }) {
+  return {
+    w: Math.max(360, viewportW),
+    regionId: "idle_card",
+    draw: (x, w, vp) => {
+      const emptyTitle = viewModel.orcaReachable ? "Orca 空闲待命" : "等待连接 Orca 运行时…";
+      const emptySub = viewModel.orcaReachable
+        ? "当前无运行中或待确认会话"
+        : "请确认 orca 守护进程已启动";
+      const titleW = estimateTextWidth(emptyTitle, 14);
+      vp.push(
+        `<rect x="${x.toFixed(1)}" y="${MARGIN_Y}" width="${w.toFixed(1)}" height="${cardH}" rx="${RADIUS}" fill="${STATE_THEME.idle.cardBg}"/>`,
+        `<circle cx="${(x + 20).toFixed(1)}" cy="${MARGIN_Y + cardH / 2}" r="4" fill="${STATE_THEME.idle.dot}"/>`,
+        `<text x="${(x + 32).toFixed(1)}" y="${MARGIN_Y + cardH / 2 + 5}" font-family="Sans" font-weight="bold" font-size="14" fill="${STATE_THEME.idle.fg}">${escapeXml(emptyTitle)}</text>`,
+        `<text x="${(x + 44 + titleW).toFixed(1)}" y="${MARGIN_Y + cardH / 2 + 4.5}" font-family="Sans" font-size="12" fill="${STATE_THEME.idle.sub}">${escapeXml(emptySub)}</text>`,
+        `<text x="${(x + w - 16).toFixed(1)}" y="${MARGIN_Y + cardH / 2 + 4.5}" text-anchor="end" font-family="Sans" font-size="12" fill="${STATE_THEME.idle.muted}">点击左侧小宠物立即刷新</text>`
+      );
+    },
+  };
+}
+
+function buildSessionCards({ defs, sessions, viewportW, cardH, fullBar, demoMode, now, timeSec, pulse }) {
+  const activeList = sessions.slice(0, 24);
+  const baseCardW = activeList.length === 1 ? Math.min(540, viewportW) : fullBar ? 356 : 368;
+
+  return activeList.map((s, i) => {
+    const st = STATE_THEME[s.state] || STATE_THEME.working;
+    const isWaiting = s.state === "waiting";
+    const cardW = isWaiting && activeList.length > 1 && !fullBar ? 396 : baseCardW;
+
+    return {
+      w: cardW,
+      regionId: `session:${i}`,
+      sessionId: s.id,
+      draw: (x, w, vp, idx) => {
+        drawAccentCard(defs, vp, {
+          clipId: `clip_card_${idx}`,
+          x,
+          w,
+          cardH,
+          fill: st.cardBg,
+          borderColor: st.border,
+          borderWidth: isWaiting ? 1.2 : 1,
+          borderOpacity: isWaiting ? pulse.toFixed(2) : "1",
+          accentColor: st.accent,
+          accentW: st.accentW,
+        });
+
+        const bx = x + 14;
+        const innerW = w - 26;
+        const textClipId = `clip_ses_${idx}`;
+        defs.push(
+          `<clipPath id="${textClipId}"><rect x="${bx.toFixed(1)}" y="${MARGIN_Y}" width="${innerW}" height="${cardH}"/></clipPath>`
+        );
+
+        const badge = AGENT_BADGE_COLOR[s.agentType] || { bg: st.badgeBg, fg: st.fg };
+        const badgeW = Math.max(44, s.agentTag.length * 8.5 + 14);
+        const by = MARGIN_Y + 7;
+        const elapsedLabel = demoMode
+          ? `DEMO · ${formatElapsed(now - s.startedAt)}`
+          : formatElapsed(now - s.startedAt);
+
+        const statusIndicator = isWaiting
+          ? iconAlert(bx + badgeW + 13, by + 9, st.accent)
+          : s.state === "done"
+            ? iconCheck(bx + badgeW + 12, by + 9, st.accent)
+            : `<circle cx="${(bx + badgeW + 10).toFixed(1)}" cy="${by + 9}" r="3.6" fill="${st.dot}"/>`;
+        const statusTextX = bx + badgeW + (isWaiting ? 24 : 20);
+
+        vp.push(
+          `<rect x="${bx.toFixed(1)}" y="${by}" width="${badgeW}" height="18" rx="4" fill="${badge.bg}"/>`,
+          `<text x="${(bx + badgeW / 2).toFixed(1)}" y="${by + 13}" text-anchor="middle" font-family="Monospace" font-weight="bold" font-size="11" fill="${badge.fg}">${escapeXml(s.agentTag)}</text>`,
+          statusIndicator,
+          `<text x="${statusTextX.toFixed(1)}" y="${by + 13.5}" font-family="Sans" font-weight="bold" font-size="14" fill="${st.fg}">${escapeXml(s.statusText)}</text>`,
+          `<text x="${(x + w - 12).toFixed(1)}" y="${by + 13}" text-anchor="end" font-family="Monospace" font-weight="${isWaiting ? "bold" : "normal"}" font-size="12" fill="${st.accent}">${escapeXml(elapsedLabel)}</text>`
+        );
+
+        const bottomY = MARGIN_Y + cardH - 9;
+        if (isWaiting && s.toolName) {
+          const toolPrefixW = estimateTextWidth(`${s.toolName} `, 12, true);
+          const cmdText = s.toolSummary || s.title;
+          const shift = marqueeOffset(toolPrefixW + estimateTextWidth(cmdText, 12, true), innerW, timeSec);
+          vp.push(
+            `<g clip-path="url(#${textClipId})">`,
+            `<text x="${(bx - shift).toFixed(1)}" y="${bottomY}" font-family="Monospace" font-weight="bold" font-size="12" fill="${st.accent}">${escapeXml(s.toolName)}</text>`,
+            `<text x="${(bx + toolPrefixW + 4 - shift).toFixed(1)}" y="${bottomY}" font-family="Monospace" font-size="12" fill="${st.sub}">${escapeXml(cmdText)}</text>`,
+            `</g>`
+          );
+        } else {
+          const toolHint = s.toolSummary
+            ? s.isActiveWorktree
+              ? s.toolSummary
+              : `${s.worktreeName} · ${s.toolSummary}`
+            : `${s.worktreeName} · ${s.title}`;
+          const shift = marqueeOffset(estimateTextWidth(toolHint, 12, true), innerW, timeSec);
+          vp.push(
+            `<g clip-path="url(#${textClipId})">` +
+              `<text x="${(bx - shift).toFixed(1)}" y="${bottomY}" font-family="Monospace" font-size="12" fill="${st.sub}">${escapeXml(toolHint)}</text>` +
+              `</g>`
+          );
+        }
+      },
+    };
+  });
+}
+
+/**
+ * Render the complete Touch Bar SVG and interactive hit regions.
+ *
+ * Obsidian OLED Native + Pixel Craft design (2008x60, marginY=1 => cardH=58, rx=8):
+ *   - Left fixed: Borderless Claude Pixel Pet (Clawd)
+ *   - Center scrollable viewport:
+ *       * `list`: Active session cards with left 3px/4px status bar (waiting highlighted)
+ *       * `detail`: Compact icon back key + 3-segment live telemetry ribbon
+ *                   (Current Execution + Active Subagent Chip + Recent Step Timeline)
+ *   - Right fixed: Borderless icon-only charcoal control keys (`System` + `Full/Half`)
+ */
+export function renderTouchBar({
+  width,
+  height,
+  viewModel,
+  tick,
+  fps,
+  fullBar,
+  demoMode = false,
+  scrollX = 0,
+}) {
+  const now = Date.now();
+  const mode = viewModel.mode === "detail" && viewModel.selected ? "detail" : "list";
+  const sessions = viewModel.sessions || [];
+  const focused = viewModel.selected || viewModel.focused || sessions[0] || null;
+  const state = focused?.state || "idle";
+  const theme = STATE_THEME[state] || STATE_THEME.idle;
+
+  const safeFps = Math.max(1, fps);
+  const timeSec = tick / safeFps;
+  const spriteFrame = Math.floor(tick / Math.max(1, Math.round(safeFps / 4)));
+  const pulse = 0.55 + 0.45 * Math.sin(timeSec * Math.PI * 2.8);
+  const cardH = Math.max(20, height - MARGIN_Y * 2);
+
+  const defs = [];
+  const parts = [`<rect x="0" y="0" width="${width}" height="${height}" fill="#000000"/>`];
+  const regions = [];
+  const sessionTargets = {};
+
+  // 1) Left Fixed: Borderless Claude Pixel Pet (54x54 centered in 62x58)
+  const mascotAreaW = 62;
+  parts.push(
+    renderMascotSvg({
+      state,
+      toolCategory: focused?.toolCategory || null,
+      frame: spriteFrame,
+      x: 4,
+      y: Math.max(1, Math.round((height - 54) / 2) + 2),
+      scale: 3,
+    })
+  );
+  regions.push({ id: "mascot", x: 0, y: MARGIN_Y, w: mascotAreaW, h: cardH });
+
+  // Right fixed icon-only keys (`Focus Orca` in detail mode + `System` + `Full/Half`)
+  const toggleW = 56;
+  const sysBtnW = 56;
+  const focusBtnW = 56;
+  const toggleX = width - toggleW;
+  const sysBtnX = toggleX - GAP - sysBtnW;
+  const focusBtnX = sysBtnX - GAP - focusBtnW;
+
+  // 2) Scrollable Agent Viewport
+  const viewportX = mascotAreaW + GAP;
+  const rightBoundaryX = mode === "detail" ? focusBtnX : sysBtnX;
+  const viewportW = Math.max(160, rightBoundaryX - GAP - viewportX);
+  const vpClipId = "clip_agent_viewport";
+  defs.push(
+    `<clipPath id="${vpClipId}"><rect x="${viewportX}" y="${MARGIN_Y}" width="${viewportW}" height="${cardH}"/></clipPath>`
+  );
+
+  let cards = [];
+  if (mode === "detail") {
+    const sel = viewModel.selected;
+    const selTheme = STATE_THEME[sel.state] || STATE_THEME.working;
+    const isWaiting = sel.state === "waiting";
+    const backW = 48;
+    const minRibbonW = Math.max(260, viewportW - backW - GAP);
+    const activeChildren = (sel.children || []).filter((c) => c.state === "working" || c.state === "waiting");
+    const activeChild = activeChildren[0] || (sel.children || [])[0] || null;
+    const historySteps = (sel.steps || []).slice(1, 7);
+
+    const headline = isWaiting
+      ? sel.toolName
+        ? `等待确认 · ${sel.toolName}`
+        : "等待确认"
+      : sel.state === "error"
+        ? sel.statusText
+        : sel.toolName
+          ? `${sel.statusText} · ${sel.toolName}`
+          : activeChild
+            ? `子任务 · ${activeChild.statusText}`
+            : sel.statusText;
+
+    const latestProgress =
+      sel.toolSummary ||
+      (activeChild && (activeChild.toolSummary || activeChild.title)) ||
+      sel.lastMessage ||
+      sel.title ||
+      "执行中…";
+
+    cards = [
+      {
+        w: backW,
+        regionId: "back",
+        draw: (x, w, vp) => {
+          vp.push(
+            `<rect x="${x.toFixed(1)}" y="${MARGIN_Y}" width="${w}" height="${cardH}" rx="${RADIUS}" fill="${CTRL_KEY_BG}"/>`,
+            iconBack(x + w / 2, MARGIN_Y + cardH / 2)
+          );
+        },
+      },
+      isWaiting
+        ? buildWaitingDetailCard({ defs, sel, selTheme, headline, latestProgress, minRibbonW, cardH, now, pulse })
+        : buildLiveDetailCard({
+            defs,
+            sel,
+            selTheme,
+            activeChild,
+            historySteps,
+            headline,
+            latestProgress,
+            minRibbonW,
+            cardH,
+            now,
+          }),
+    ];
+  } else if (sessions.length === 0) {
+    cards = [buildIdleCard({ viewModel, viewportW, cardH })];
+  } else {
+    cards = buildSessionCards({ defs, sessions, viewportW, cardH, fullBar, demoMode, now, timeSec, pulse });
+  }
+
+  // Horizontal scroll layout & hit-region projection
+  const contentW = cards.length > 0 ? cards.reduce((acc, c) => acc + c.w, 0) + (cards.length - 1) * GAP : 0;
+  const maxScrollX = Math.max(0, contentW - viewportW);
+  const clampedScrollX = Math.max(0, Math.min(maxScrollX, Number(scrollX) || 0));
+
+  const vpParts = [];
+  let curX = viewportX - clampedScrollX;
+  for (let i = 0; i < cards.length; i++) {
+    const c = cards[i];
+    const x = curX;
+    curX += c.w + GAP;
+
+    if (x + c.w < viewportX - 2 || x > viewportX + viewportW + 2) continue;
+    c.draw(x, c.w, vpParts, i);
+
+    if (c.regionId) {
+      const rx1 = Math.max(viewportX, x);
+      const rx2 = Math.min(viewportX + viewportW, x + c.w);
+      if (rx2 - rx1 >= 10) {
+        regions.push({ id: c.regionId, x: Math.round(rx1), y: MARGIN_Y, w: Math.round(rx2 - rx1), h: cardH });
+        if (c.sessionId) sessionTargets[c.regionId] = c.sessionId;
+      }
+    }
+  }
+
+  // Edge fade gradients when scrolled
+  if (clampedScrollX > 2) {
+    defs.push(
+      `<linearGradient id="fade_l" x1="0" y1="0" x2="1" y2="0">` +
+        `<stop offset="0%" stop-color="#000000" stop-opacity="0.95"/>` +
+        `<stop offset="100%" stop-color="#000000" stop-opacity="0"/>` +
+        `</linearGradient>`
+    );
+    vpParts.push(`<rect x="${viewportX}" y="${MARGIN_Y}" width="24" height="${cardH}" fill="url(#fade_l)"/>`);
+  }
+  if (clampedScrollX < maxScrollX - 2) {
+    defs.push(
+      `<linearGradient id="fade_r" x1="0" y1="0" x2="1" y2="0">` +
+        `<stop offset="0%" stop-color="#000000" stop-opacity="0"/>` +
+        `<stop offset="100%" stop-color="#000000" stop-opacity="0.95"/>` +
+        `</linearGradient>`
+    );
+    vpParts.push(
+      `<rect x="${viewportX + viewportW - 24}" y="${MARGIN_Y}" width="24" height="${cardH}" fill="url(#fade_r)"/>`
+    );
+  }
+
+  parts.push(`<g clip-path="url(#${vpClipId})">${vpParts.join("")}</g>`);
+
+  // Subtle 2px bottom scrollbar indicator when scrollable
+  if (maxScrollX > 0) {
+    const trackY = height - 3;
+    const thumbRatio = Math.max(0.12, Math.min(1, viewportW / contentW));
+    const thumbW = Math.max(28, Math.round(viewportW * thumbRatio));
+    const thumbX = viewportX + Math.round((clampedScrollX / maxScrollX) * Math.max(0, viewportW - thumbW));
+    parts.push(
+      `<rect x="${viewportX}" y="${trackY}" width="${viewportW}" height="2" rx="1" fill="#1F212A"/>`,
+      `<rect x="${thumbX}" y="${trackY}" width="${thumbW}" height="2" rx="1" fill="${theme.accent}"/>`
+    );
+  }
+
+  // 3) Far-Right Fixed: `Focus Orca` (detail mode) + `System` + `Full/Half` keys
+  const midY = MARGIN_Y + cardH / 2;
+  if (mode === "detail") {
+    const sel = viewModel.selected;
+    const selTheme = STATE_THEME[sel.state] || STATE_THEME.working;
+    const isWaiting = sel.state === "waiting";
+    if (isWaiting) {
+      const half = 0.6;
+      parts.push(
+        `<rect x="${focusBtnX}" y="${MARGIN_Y}" width="${focusBtnW}" height="${cardH}" rx="${RADIUS}" fill="${selTheme.softBg}"/>`,
+        `<rect x="${(focusBtnX + half).toFixed(1)}" y="${(MARGIN_Y + half).toFixed(1)}" width="${(focusBtnW - 1.2).toFixed(1)}" height="${(cardH - 1.2).toFixed(1)}" rx="${(RADIUS - half).toFixed(1)}" fill="none" stroke="${selTheme.accent}" stroke-opacity="${pulse.toFixed(2)}" stroke-width="1.2"/>`,
+        iconFocusOrca(focusBtnX + focusBtnW / 2, midY, selTheme.fg)
+      );
+    } else {
+      parts.push(
+        `<rect x="${focusBtnX}" y="${MARGIN_Y}" width="${focusBtnW}" height="${cardH}" rx="${RADIUS}" fill="${CTRL_KEY_BG}"/>`,
+        iconFocusOrca(focusBtnX + focusBtnW / 2, midY, INFO_COLOR)
+      );
+    }
+    regions.push({ id: "focus_session", x: focusBtnX, y: MARGIN_Y, w: focusBtnW, h: cardH });
+  }
+  parts.push(
+    `<rect x="${sysBtnX}" y="${MARGIN_Y}" width="${sysBtnW}" height="${cardH}" rx="${RADIUS}" fill="${CTRL_KEY_BG}"/>`,
+    iconSystem(sysBtnX + sysBtnW / 2, midY),
+    `<rect x="${toggleX}" y="${MARGIN_Y}" width="${toggleW}" height="${cardH}" rx="${RADIUS}" fill="${CTRL_KEY_BG}"/>`,
+    fullBar ? iconCollapse(toggleX + toggleW / 2, midY) : iconExpand(toggleX + toggleW / 2, midY)
+  );
+  regions.push(
+    { id: "to_system", x: sysBtnX, y: MARGIN_Y, w: sysBtnW, h: cardH },
+    { id: "toggle_layout", x: toggleX, y: MARGIN_Y, w: toggleW, h: cardH }
+  );
+
+  return {
+    svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs>${defs.join("")}</defs>${parts.join("")}</svg>`,
+    regions,
+    sessionTargets,
+    scrollMetrics: { scrollX: clampedScrollX, maxScrollX, viewportX, viewportW, contentW },
+  };
+}
+
+/**
+ * Render the compact 1-unit Claude Pixel Pet dock slot shown on the left edge
+ * when switched to the System Touch Bar (`systemMode = true`).
+ * Tapping anywhere on this slot returns to the full Agent Touch Bar (`region: "to_agent"`).
+ */
+export function renderMinimizedDock({ width, height, viewModel, tick, fps }) {
+  const counts = viewModel.counts || { waiting: 0, working: 0, total: 0 };
+  const hasWaiting = counts.waiting > 0;
+  const focused =
+    (hasWaiting && (viewModel.sessions || []).find((s) => s.state === "waiting")) ||
+    viewModel.selected ||
+    viewModel.focused ||
+    (viewModel.sessions || [])[0] ||
+    null;
+  const state = hasWaiting ? "waiting" : focused?.state || "idle";
+  const theme = STATE_THEME[state] || STATE_THEME.idle;
+  const isWaiting = state === "waiting";
+
+  const safeFps = Math.max(1, fps);
+  const timeSec = tick / safeFps;
+  const spriteFrame = Math.floor(tick / Math.max(1, Math.round(safeFps / 4)));
+  const pulse = 0.55 + 0.45 * Math.sin(timeSec * Math.PI * 2.8);
+
+  const cardH = Math.max(20, height - MARGIN_Y * 2);
+  const sw = isWaiting ? 1.2 : 1;
+  const half = sw / 2;
+
+  const activeCount = counts.total || (viewModel.sessions || []).length;
+  const badgeText = hasWaiting ? `!${counts.waiting}` : `${activeCount}`;
+  const borderOp = isWaiting ? pulse.toFixed(2) : "1";
+
+  const defs = [
+    `<clipPath id="clip_dock"><rect x="0" y="${MARGIN_Y}" width="${width}" height="${cardH}" rx="${RADIUS}"/></clipPath>`,
+  ];
+  const inner = [
+    `<rect x="0" y="${MARGIN_Y}" width="${width}" height="${cardH}" rx="${RADIUS}" fill="${theme.cardBg}"/>`,
+  ];
+  if (theme.accentW > 0) {
+    inner.push(`<rect x="0" y="${MARGIN_Y}" width="${theme.accentW}" height="${cardH}" fill="${theme.accent}"/>`);
+  }
+
+  const mascotX = width >= 110 ? 12 : Math.max(4, Math.round((width - 48) / 2));
+  const mascotY = Math.max(2, Math.round((height - 54) / 2) + 2);
+  inner.push(
+    renderMascotSvg({
+      state,
+      toolCategory: focused?.toolCategory || null,
+      frame: spriteFrame,
+      x: mascotX,
+      y: mascotY,
+      scale: 3,
+    })
+  );
+
+  if (width >= 104 && activeCount > 0) {
+    const pillW = Math.max(28, badgeText.length * 9 + 14);
+    const pillH = 22;
+    const pillX = width - 12 - pillW;
+    const pillY = Math.round((height - pillH) / 2);
+    const pillBg = hasWaiting ? STATE_THEME.waiting.accent : theme.accent;
+    inner.push(
+      `<rect x="${pillX}" y="${pillY}" width="${pillW}" height="${pillH}" rx="11" fill="${pillBg}"/>`,
+      `<text x="${(pillX + pillW / 2).toFixed(1)}" y="${pillY + 15.5}" text-anchor="middle" font-family="Monospace" font-weight="bold" font-size="12" fill="${ON_ACCENT_INK}">${escapeXml(badgeText)}</text>`
+    );
+  }
+
+  const parts = [
+    `<rect x="0" y="0" width="${width}" height="${height}" fill="#000000"/>`,
+    `<g clip-path="url(#clip_dock)">${inner.join("")}</g>`,
+    `<rect x="${half}" y="${MARGIN_Y + half}" width="${(width - sw).toFixed(1)}" height="${(cardH - sw).toFixed(1)}" rx="${(RADIUS - half).toFixed(1)}" fill="none" stroke="${theme.border}" stroke-opacity="${borderOp}" stroke-width="${sw}"/>`,
+  ];
+
+  return {
+    svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs>${defs.join("")}</defs>${parts.join("")}</svg>`,
+    regions: [{ id: "to_agent", x: 0, y: MARGIN_Y, w: width, h: cardH }],
+    sessionTargets: {},
+    scrollMetrics: { scrollX: 0, maxScrollX: 0, viewportX: 0, viewportW: width, contentW: width },
+  };
+}
