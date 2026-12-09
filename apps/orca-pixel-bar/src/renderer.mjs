@@ -3,9 +3,11 @@ import {
   iconAlert,
   iconBack,
   iconCheck,
+  iconChevronRight,
   iconCollapse,
   iconExpand,
   iconFocusOrca,
+  iconFolder,
   iconSpark,
   iconSystem,
 } from "./icons.mjs";
@@ -92,7 +94,46 @@ const DIVIDER_COLOR = "#2A2D38";
 const INFO_COLOR = "#60A5FA";
 const ON_ACCENT_INK = "#0A0B0E";
 
-const MARGIN_Y = 1; // exact match to tiny-dfr & tb-slotsd layout::MARGIN_Y (y=1..59, h=58)
+const ASK_CHOICE_THEME = {
+  primary: {
+    bg: "#112B20",
+    border: "#34D399",
+    borderOpacity: "0.9",
+    keyBg: "#34D399",
+    keyFg: "#0A0B0E",
+    fg: "#ECFDF5",
+    sub: "#A7F3D0",
+  },
+  danger: {
+    bg: "#32141A",
+    border: "#F87171",
+    borderOpacity: "0.85",
+    keyBg: "#F87171",
+    keyFg: "#0A0B0E",
+    fg: "#FEE2E2",
+    sub: "#FCA5A5",
+  },
+  neutral: {
+    bg: "#1B2130",
+    border: "#60A5FA",
+    borderOpacity: "0.6",
+    keyBg: "#2B3752",
+    keyFg: "#93C5FD",
+    fg: "#F3F4F8",
+    sub: "#A1A6B8",
+  },
+  sent: {
+    bg: "#163827",
+    border: "#34D399",
+    borderOpacity: "1",
+    keyBg: "#34D399",
+    keyFg: "#0A0B0E",
+    fg: "#ECFDF5",
+    sub: "#6EE7B7",
+  },
+};
+
+const MARGIN_Y = 0; // Full 60px physical Touch Bar height (y=0..60, h=60)
 const GAP = 8;
 const RADIUS = 8; // exact match to tiny-dfr & tb-slotsd bar::RADIUS
 
@@ -174,6 +215,157 @@ function drawAccentCard(
         `stroke="${borderColor}" stroke-opacity="${borderOpacity}" stroke-width="${borderWidth}"/>`
     );
   }
+}
+
+function buildAskWaitingCards({
+  defs,
+  sel,
+  selTheme,
+  askPrompt,
+  askFeedback,
+  minRibbonW,
+  cardH,
+  now,
+  timeSec,
+  pulse,
+}) {
+  const options = askPrompt.options || [];
+  const questionText = askPrompt.question || sel.toolSummary || sel.title || "请选择回应";
+  const statusLabel = askPrompt.kind === "question" ? "等待回应" : "等待确认";
+  const badge = AGENT_BADGE_COLOR[sel.agentType] || { bg: selTheme.badgeBg, fg: selTheme.fg };
+  const badgeW = Math.max(44, sel.agentTag.length * 8.5 + 14);
+  const elapsedStr = formatElapsed(now - sel.startedAt);
+  const elapsedW = estimateTextWidth(elapsedStr, 12, true);
+
+  const desiredPromptW = Math.ceil(
+    Math.max(
+      badgeW + 24 + estimateTextWidth(statusLabel, 13.5, false) + 14 + elapsedW + 28,
+      30 + estimateTextWidth(questionText, 13, false) + 28
+    )
+  );
+  const maxPromptW = minRibbonW < 640 ? Math.max(220, Math.round(minRibbonW * 0.42)) : Math.min(430, Math.round(minRibbonW * 0.36));
+  const promptW = Math.max(240, Math.min(maxPromptW, desiredPromptW));
+
+  const rawChoiceWidths = options.map((opt) => {
+    const labelW = estimateTextWidth(opt.label, 14, false);
+    const descW = opt.description ? estimateTextWidth(opt.description, 11.5, false) : 0;
+    const contentW = Math.max(labelW, descW);
+    return Math.max(136, Math.min(280, Math.ceil(46 + contentW + 22)));
+  });
+
+  // Expand choice cards gently when they fit comfortably inside the Touch Bar width
+  const totalGaps = options.length * GAP;
+  const totalNaturalW = promptW + totalGaps + rawChoiceWidths.reduce((a, b) => a + b, 0);
+  const choiceWidths = [...rawChoiceWidths];
+  if (totalNaturalW < minRibbonW && options.length > 0) {
+    const extraPerCard = Math.floor((minRibbonW - totalNaturalW) / options.length);
+    for (let i = 0; i < choiceWidths.length; i++) {
+      choiceWidths[i] = Math.min(320, choiceWidths[i] + extraPerCard);
+    }
+  }
+
+  const promptCard = {
+    w: promptW,
+    regionId: "detail_progress",
+    draw: (x, w, vp) => {
+      drawAccentCard(defs, vp, {
+        clipId: "clip_detail_ask_hdr",
+        x,
+        w,
+        cardH,
+        fill: selTheme.cardBg,
+        borderColor: selTheme.border,
+        borderWidth: 1.2,
+        borderOpacity: pulse.toFixed(2),
+        accentColor: selTheme.accent,
+        accentW: selTheme.accentW,
+      });
+
+      const leftX = x + 14;
+      const innerW = Math.max(120, w - 24);
+      const topY = MARGIN_Y + 7;
+      const hdrClip = "clip_detail_ask_q";
+      defs.push(
+        `<clipPath id="${hdrClip}"><rect x="${leftX.toFixed(1)}" y="${MARGIN_Y}" width="${innerW.toFixed(1)}" height="${cardH}"/></clipPath>`
+      );
+
+      const statusX = leftX + badgeW + 22;
+      const qAvailW = innerW;
+      const shift = marqueeOffset(estimateTextWidth(questionText, 13, false), qAvailW, timeSec);
+
+      vp.push(
+        `<g clip-path="url(#${hdrClip})">`,
+        `<rect x="${leftX.toFixed(1)}" y="${topY}" width="${badgeW}" height="18" rx="4" fill="${badge.bg}"/>`,
+        `<text x="${(leftX + badgeW / 2).toFixed(1)}" y="${topY + 13}" text-anchor="middle" font-family="Monospace" font-weight="bold" font-size="11" fill="${badge.fg}">${escapeXml(sel.agentTag)}</text>`,
+        iconAlert(leftX + badgeW + 12, topY + 9, selTheme.accent),
+        `<text x="${statusX.toFixed(1)}" y="${topY + 13.5}" font-family="Sans" font-weight="bold" font-size="13.5" fill="${selTheme.fg}">${escapeXml(statusLabel)}</text>`,
+        `<text x="${(leftX + innerW).toFixed(1)}" y="${topY + 13}" text-anchor="end" font-family="Monospace" font-weight="bold" font-size="12" fill="${selTheme.accent}">${escapeXml(elapsedStr)}</text>`,
+        `<text x="${(leftX - shift).toFixed(1)}" y="${MARGIN_Y + cardH - 9}" font-family="Sans" font-weight="bold" font-size="13" fill="${selTheme.sub}">${escapeXml(questionText)}</text>`,
+        `</g>`
+      );
+    },
+  };
+
+  const choiceCards = options.map((opt, idx) => ({
+    w: choiceWidths[idx],
+    regionId: `ask_choice:${idx}`,
+    askChoice: { sessionId: sel.id, optionIndex: idx, option: opt },
+    draw: (x, w, vp) => {
+      const isSelectedFeedback =
+        askFeedback && askFeedback.sessionId === sel.id && askFeedback.optionIndex === idx;
+      const ct = isSelectedFeedback
+        ? ASK_CHOICE_THEME.sent
+        : ASK_CHOICE_THEME[opt.tone] || ASK_CHOICE_THEME.neutral;
+
+      const clipId = `clip_ask_opt_${idx}`;
+      defs.push(
+        `<clipPath id="${clipId}"><rect x="${x.toFixed(1)}" y="${MARGIN_Y}" width="${w.toFixed(1)}" height="${cardH}" rx="${RADIUS}"/></clipPath>`
+      );
+      const half = 0.6;
+      const keyW = 24;
+      const keyH = 24;
+      const keyX = x + 11;
+      const keyY = MARGIN_Y + Math.round((cardH - keyH) / 2);
+      const textX = keyX + keyW + 10;
+      const textAvailW = Math.max(48, x + w - 12 - textX);
+
+      const inner = [
+        `<rect x="${x.toFixed(1)}" y="${MARGIN_Y}" width="${w.toFixed(1)}" height="${cardH}" rx="${RADIUS}" fill="${ct.bg}"/>`,
+        `<rect x="${keyX.toFixed(1)}" y="${keyY}" width="${keyW}" height="${keyH}" rx="5" fill="${ct.keyBg}"/>`,
+        isSelectedFeedback
+          ? iconCheck(keyX + keyW / 2, keyY + keyH / 2, ct.keyFg)
+          : `<text x="${(keyX + keyW / 2).toFixed(1)}" y="${keyY + 16.5}" text-anchor="middle" font-family="Monospace" font-weight="bold" font-size="13" fill="${ct.keyFg}">${escapeXml(opt.key || String(idx + 1))}</text>`,
+      ];
+
+      if (isSelectedFeedback) {
+        const fbLabel = truncateToWidth(opt.label, textAvailW, 13.5, false);
+        const fbSub = truncateToWidth(askFeedback.message || "已发送", textAvailW, 11.5, false);
+        inner.push(
+          `<text x="${textX.toFixed(1)}" y="${MARGIN_Y + 24}" font-family="Sans" font-weight="bold" font-size="13.5" fill="${ct.fg}">${escapeXml(fbLabel)}</text>`,
+          `<text x="${textX.toFixed(1)}" y="${MARGIN_Y + cardH - 11}" font-family="Sans" font-size="11.5" fill="${ct.sub}">${escapeXml(fbSub)}</text>`
+        );
+      } else if (opt.description) {
+        const fittedLabel = truncateToWidth(opt.label, textAvailW, 13.5, false);
+        const fittedDesc = truncateToWidth(opt.description, textAvailW, 11.5, false);
+        inner.push(
+          `<text x="${textX.toFixed(1)}" y="${MARGIN_Y + 24}" font-family="Sans" font-weight="bold" font-size="13.5" fill="${ct.fg}">${escapeXml(fittedLabel)}</text>`,
+          `<text x="${textX.toFixed(1)}" y="${MARGIN_Y + cardH - 11}" font-family="Sans" font-size="11.5" fill="${ct.sub}">${escapeXml(fittedDesc)}</text>`
+        );
+      } else {
+        const fittedLabel = truncateToWidth(opt.label, textAvailW, 14, false);
+        inner.push(
+          `<text x="${textX.toFixed(1)}" y="${MARGIN_Y + cardH / 2 + 5}" font-family="Sans" font-weight="bold" font-size="14" fill="${ct.fg}">${escapeXml(fittedLabel)}</text>`
+        );
+      }
+
+      vp.push(
+        `<g clip-path="url(#${clipId})">${inner.join("")}</g>`,
+        `<rect x="${(x + half).toFixed(1)}" y="${(MARGIN_Y + half).toFixed(1)}" width="${(w - 1.2).toFixed(1)}" height="${(cardH - 1.2).toFixed(1)}" rx="${(RADIUS - half).toFixed(1)}" fill="none" stroke="${ct.border}" stroke-opacity="${ct.borderOpacity}" stroke-width="1.2"/>`
+      );
+    },
+  }));
+
+  return [promptCard, ...choiceCards];
 }
 
 function buildWaitingDetailCard({ defs, sel, selTheme, headline, latestProgress, minRibbonW, cardH, now, pulse }) {
@@ -333,8 +525,10 @@ function buildLiveDetailCard({
         `<g clip-path="url(#${primClip})">`,
         `<rect x="${leftX.toFixed(1)}" y="${topY}" width="${badgeW}" height="18" rx="4" fill="${badge.bg}"/>`,
         `<text x="${(leftX + badgeW / 2).toFixed(1)}" y="${topY + 13}" text-anchor="middle" font-family="Monospace" font-weight="bold" font-size="11" fill="${badge.fg}">${escapeXml(sel.agentTag)}</text>`,
-        `<circle cx="${(leftX + badgeW + 10).toFixed(1)}" cy="${topY + 9}" r="3.8" fill="${selTheme.dot}"/>`,
-        `<text x="${(leftX + badgeW + 20).toFixed(1)}" y="${topY + 13.5}" font-family="Sans" font-weight="bold" font-size="14" fill="${hasTool ? INFO_COLOR : selTheme.fg}">${escapeXml(fittedHeadline)}</text>`,
+        sel.state === "done"
+          ? iconCheck(leftX + badgeW + 11, topY + 9, selTheme.accent)
+          : `<circle cx="${(leftX + badgeW + 10).toFixed(1)}" cy="${topY + 9}" r="3.8" fill="${selTheme.dot}"/>`,
+        `<text x="${(leftX + badgeW + 20).toFixed(1)}" y="${topY + 13.5}" font-family="Sans" font-weight="bold" font-size="14" fill="${hasTool && sel.state === "working" ? INFO_COLOR : selTheme.fg}">${escapeXml(fittedHeadline)}</text>`,
         `<text x="${(leftX + primaryW).toFixed(1)}" y="${topY + 13}" text-anchor="end" font-family="Monospace" font-weight="bold" font-size="12" fill="${selTheme.accent}">${escapeXml(elapsedStr)}</text>`,
         renderToolPixelIcon(toolCat, Math.round(leftX), MARGIN_Y + cardH - 23, 2),
         `<text x="${(leftX + 26).toFixed(1)}" y="${MARGIN_Y + cardH - 8}" font-family="Monospace" font-size="13" fill="${selTheme.fg}">${escapeXml(fittedProgress)}</text>`,
@@ -347,8 +541,8 @@ function buildLiveDetailCard({
       if (activeChild) {
         const divX = curX + 14;
         const chipX = divX + 14;
-        const chipY = MARGIN_Y + 7;
-        const chipH = cardH - 14;
+        const chipY = MARGIN_Y + 4;
+        const chipH = cardH - 8;
         const subTitle = `子任务 ×${sel.children?.length || 1} · ${activeChild.statusText}`;
         const subDetail = activeChild.toolSummary || activeChild.title || "运行中";
         const subClip = "clip_detail_sub";
@@ -357,12 +551,12 @@ function buildLiveDetailCard({
         );
 
         vp.push(
-          `<rect x="${divX.toFixed(1)}" y="${MARGIN_Y + 11}" width="1" height="${cardH - 22}" fill="${DIVIDER_COLOR}"/>`,
+          `<rect x="${divX.toFixed(1)}" y="${MARGIN_Y + 8}" width="1" height="${cardH - 16}" fill="${DIVIDER_COLOR}"/>`,
           `<g clip-path="url(#${subClip})">`,
           `<rect x="${chipX.toFixed(1)}" y="${chipY}" width="${subChipW}" height="${chipH}" rx="6" fill="#2F1D42"/>`,
-          iconSpark(chipX + 14, chipY + 13, "#D8B4FE"),
-          `<text x="${(chipX + 25).toFixed(1)}" y="${chipY + 17}" font-family="Sans" font-weight="bold" font-size="12" fill="#D8B4FE">${escapeXml(truncateToWidth(subTitle, subChipW - 32, 12, false))}</text>`,
-          `<text x="${(chipX + 10).toFixed(1)}" y="${chipY + chipH - 7}" font-family="Monospace" font-size="11" fill="#A1A6B8">${escapeXml(truncateToWidth(subDetail, subChipW - 20, 11, true))}</text>`,
+          iconSpark(chipX + 14, chipY + 14, "#D8B4FE"),
+          `<text x="${(chipX + 25).toFixed(1)}" y="${chipY + 18.5}" font-family="Sans" font-weight="bold" font-size="13" fill="#D8B4FE">${escapeXml(truncateToWidth(subTitle, subChipW - 32, 13, false))}</text>`,
+          `<text x="${(chipX + 10).toFixed(1)}" y="${chipY + chipH - 8}" font-family="Monospace" font-size="12" fill="#A1A6B8">${escapeXml(truncateToWidth(subDetail, subChipW - 20, 12, true))}</text>`,
           `</g>`
         );
         curX = chipX + subChipW;
@@ -372,11 +566,11 @@ function buildLiveDetailCard({
       if (historySteps.length > 0) {
         const divX = curX + 14;
         vp.push(
-          `<rect x="${divX.toFixed(1)}" y="${MARGIN_Y + 11}" width="1" height="${cardH - 22}" fill="${DIVIDER_COLOR}"/>`
+          `<rect x="${divX.toFixed(1)}" y="${MARGIN_Y + 8}" width="1" height="${cardH - 16}" fill="${DIVIDER_COLOR}"/>`
         );
         let sx = divX + 14;
-        const pillY = MARGIN_Y + 7;
-        const pillH = cardH - 14;
+        const pillY = MARGIN_Y + 4;
+        const pillH = cardH - 8;
 
         for (let i = 0; i < historySteps.length; i++) {
           const step = historySteps[i];
@@ -389,12 +583,12 @@ function buildLiveDetailCard({
           vp.push(
             `<g clip-path="url(#${stepClip})">`,
             `<rect x="${sx.toFixed(1)}" y="${pillY}" width="${stepPillW}" height="${pillH}" rx="6" fill="${SURFACE_ALT}"/>`,
-            iconCheck(sx + 13, pillY + 13, "#34D399"),
-            `<text x="${(sx + 23).toFixed(1)}" y="${pillY + 17}" font-family="Monospace" font-weight="bold" font-size="11" fill="#34D399">${escapeXml(truncateToWidth(step.label, stepPillW - 34 - agoW, 11, true))}</text>`,
+            iconCheck(sx + 13, pillY + 14, "#34D399"),
+            `<text x="${(sx + 23).toFixed(1)}" y="${pillY + 18.5}" font-family="Monospace" font-weight="bold" font-size="12" fill="#34D399">${escapeXml(truncateToWidth(step.label, stepPillW - 34 - agoW, 12, true))}</text>`,
             ago
-              ? `<text x="${(sx + stepPillW - 10).toFixed(1)}" y="${pillY + 16.5}" text-anchor="end" font-family="Monospace" font-size="11" fill="#8E94AA">${escapeXml(ago)}</text>`
+              ? `<text x="${(sx + stepPillW - 10).toFixed(1)}" y="${pillY + 18}" text-anchor="end" font-family="Monospace" font-size="11" fill="#8E94AA">${escapeXml(ago)}</text>`
               : "",
-            `<text x="${(sx + 10).toFixed(1)}" y="${pillY + pillH - 7}" font-family="Monospace" font-size="12" fill="#A1A6B8">${escapeXml(truncateToWidth(step.detail, stepPillW - 20, 12, true))}</text>`,
+            `<text x="${(sx + 10).toFixed(1)}" y="${pillY + pillH - 8}" font-family="Monospace" font-size="12.5" fill="#A1A6B8">${escapeXml(truncateToWidth(step.detail, stepPillW - 20, 12.5, true))}</text>`,
             `</g>`
           );
           sx += stepPillW + stepGap;
@@ -411,7 +605,7 @@ function buildIdleCard({ viewModel, viewportW, cardH }) {
     draw: (x, w, vp) => {
       const emptyTitle = viewModel.orcaReachable ? "Orca 空闲待命" : "等待连接 Orca 运行时…";
       const emptySub = viewModel.orcaReachable
-        ? "当前无运行中或待确认会话"
+        ? "当前无运行中、待确认或已结束会话"
         : "请确认 orca 守护进程已启动";
       const titleW = estimateTextWidth(emptyTitle, 14);
       vp.push(
@@ -420,6 +614,184 @@ function buildIdleCard({ viewModel, viewportW, cardH }) {
         `<text x="${(x + 32).toFixed(1)}" y="${MARGIN_Y + cardH / 2 + 5}" font-family="Sans" font-weight="bold" font-size="14" fill="${STATE_THEME.idle.fg}">${escapeXml(emptyTitle)}</text>`,
         `<text x="${(x + 44 + titleW).toFixed(1)}" y="${MARGIN_Y + cardH / 2 + 4.5}" font-family="Sans" font-size="12" fill="${STATE_THEME.idle.sub}">${escapeXml(emptySub)}</text>`,
         `<text x="${(x + w - 16).toFixed(1)}" y="${MARGIN_Y + cardH / 2 + 4.5}" text-anchor="end" font-family="Sans" font-size="12" fill="${STATE_THEME.idle.muted}">点击左侧小宠物立即刷新</text>`
+      );
+    },
+  };
+}
+
+function buildProjectCountPills(counts, compact = false) {
+  const pills = [];
+  const waiting = counts?.waiting || 0;
+  const working = counts?.working || 0;
+  const error = counts?.error || 0;
+  const done = counts?.done || 0;
+
+  if (waiting > 0) {
+    pills.push({ text: `!${waiting}`, bg: "#FF4554", fg: ON_ACCENT_INK, bold: true });
+  }
+  if (working > 0) {
+    pills.push({ text: compact ? `${working}` : `${working} 运行`, bg: "#3A2610", fg: "#F59E0B", bold: true });
+  }
+  if (error > 0) {
+    pills.push({ text: compact ? `${error}` : `${error} 异常`, bg: "#521720", fg: "#F3F4F8", bold: true });
+  }
+  if (done > 0) {
+    const onlyDone = waiting === 0 && working === 0 && error === 0;
+    const text = compact ? `${done}` : onlyDone ? `${done} 已完成` : `${done} 完成`;
+    pills.push({ text, bg: "#123028", fg: "#6EE7B7", bold: true });
+  }
+  return pills;
+}
+
+function buildProjectCards({ defs, projects, viewportW, cardH, fullBar, timeSec, pulse }) {
+  const list = projects.slice(0, 24);
+  const baseCardW = list.length === 1 ? Math.min(540, viewportW) : fullBar ? 356 : 368;
+
+  return list.map((p, i) => {
+    const st = STATE_THEME[p.state] || STATE_THEME.working;
+    const isWaiting = p.state === "waiting";
+    const cardW = isWaiting && list.length > 1 && !fullBar ? 402 : baseCardW;
+    const top = p.topSession;
+
+    return {
+      w: cardW,
+      regionId: `project:${i}`,
+      projectRepo: p.repo,
+      draw: (x, w, vp, idx) => {
+        drawAccentCard(defs, vp, {
+          clipId: `clip_proj_${idx}`,
+          x,
+          w,
+          cardH,
+          fill: st.cardBg,
+          borderColor: st.border,
+          borderWidth: isWaiting ? 1.2 : 1,
+          borderOpacity: isWaiting ? pulse.toFixed(2) : "1",
+          accentColor: st.accent,
+          accentW: st.accentW,
+        });
+
+        const bx = x + 14;
+        const rightEdge = x + w - 10;
+        const by = MARGIN_Y + 6;
+        const showChevron = !fullBar;
+        const chevronReserve = showChevron ? 16 : 0;
+
+        const nonZeroCount =
+          (p.counts.waiting > 0 ? 1 : 0) +
+          (p.counts.working > 0 ? 1 : 0) +
+          (p.counts.error > 0 ? 1 : 0) +
+          (p.counts.done > 0 ? 1 : 0);
+        const pills = buildProjectCountPills(p.counts, fullBar && nonZeroCount >= 3);
+
+        // Layout pills from right to left
+        let pillRightX = rightEdge - chevronReserve;
+        const pillElements = [];
+        for (let pi = pills.length - 1; pi >= 0; pi--) {
+          const pill = pills[pi];
+          const pw = Math.ceil(estimateTextWidth(pill.text, 12, true) + 12);
+          const px = pillRightX - pw;
+          pillElements.push(
+            `<rect x="${px.toFixed(1)}" y="${by}" width="${pw}" height="19" rx="4" fill="${pill.bg}"/>`,
+            `<text x="${(px + pw / 2).toFixed(1)}" y="${by + 13.5}" text-anchor="middle" font-family="Monospace" font-weight="${pill.bold ? "bold" : "normal"}" font-size="12" fill="${pill.fg}">${escapeXml(pill.text)}</text>`
+          );
+          pillRightX = px - 5;
+        }
+
+        const nameX = bx + 20;
+        const maxNameW = Math.max(60, pillRightX - nameX - 6);
+        const fittedName = truncateToWidth(p.repo, maxNameW, 15, false);
+
+        vp.push(
+          iconFolder(bx + 8, by + 10, st.accent),
+          `<text x="${nameX.toFixed(1)}" y="${by + 15}" font-family="Sans" font-weight="bold" font-size="15" fill="${st.fg}">${escapeXml(fittedName)}</text>`,
+          ...pillElements,
+          showChevron ? iconChevronRight(rightEdge - 6, by + 10, "#8E94AA") : ""
+        );
+
+        // Bottom row: preview of highest-priority session in this project
+        if (top) {
+          const innerW = w - 24;
+          const botClipId = `clip_proj_bot_${idx}`;
+          defs.push(
+            `<clipPath id="${botClipId}"><rect x="${bx.toFixed(1)}" y="${MARGIN_Y + 28}" width="${innerW}" height="${cardH - 28}"/></clipPath>`
+          );
+          const badge = AGENT_BADGE_COLOR[top.agentType] || { bg: st.badgeBg, fg: st.fg };
+          const badgeW = Math.max(40, top.agentTag.length * 8.2 + 12);
+          const botY = MARGIN_Y + cardH - 8;
+          const badgeY = MARGIN_Y + cardH - 23;
+
+          let curX = bx + badgeW + 6;
+          const botParts = [
+            `<rect x="${bx.toFixed(1)}" y="${badgeY}" width="${badgeW}" height="18" rx="4" fill="${badge.bg}"/>`,
+            `<text x="${(bx + badgeW / 2).toFixed(1)}" y="${badgeY + 13}" text-anchor="middle" font-family="Monospace" font-weight="bold" font-size="11" fill="${badge.fg}">${escapeXml(top.agentTag)}</text>`,
+          ];
+
+          if (top.state === "waiting") {
+            const lbl = top.statusText || "等待确认";
+            const lblW = estimateTextWidth(lbl, 13, false);
+            botParts.push(
+              `<text x="${curX.toFixed(1)}" y="${botY}" font-family="Sans" font-weight="bold" font-size="13" fill="${st.accent}">${escapeXml(lbl)}</text>`
+            );
+            curX += lblW + 6;
+          } else if (top.state === "done") {
+            botParts.push(iconCheck(curX + 6, botY - 4.5, st.accent));
+            curX += 16;
+          }
+
+          const previewText =
+            top.state === "done"
+              ? top.lastMessage || top.title || "已完成"
+              : top.askPrompt?.question || top.toolSummary || top.lastMessage || top.title || top.statusText;
+          const previewAvailW = Math.max(40, bx + innerW - curX);
+          const shift = marqueeOffset(estimateTextWidth(previewText, 13, true), previewAvailW, timeSec);
+          const previewClipId = `clip_proj_pv_${idx}`;
+          defs.push(
+            `<clipPath id="${previewClipId}"><rect x="${curX.toFixed(1)}" y="${MARGIN_Y + 28}" width="${previewAvailW.toFixed(1)}" height="${cardH - 28}"/></clipPath>`
+          );
+          botParts.push(
+            `<g clip-path="url(#${previewClipId})"><text x="${(curX - shift).toFixed(1)}" y="${botY}" font-family="Monospace" font-size="13" fill="${st.sub}">${escapeXml(previewText)}</text></g>`
+          );
+          vp.push(`<g clip-path="url(#${botClipId})">${botParts.join("")}</g>`);
+        }
+      },
+    };
+  });
+}
+
+function buildProjectContextCard({ defs, project, cardH }) {
+  const st = STATE_THEME[project.state] || STATE_THEME.working;
+  const counts = project.counts || { waiting: 0, working: 0, error: 0, done: 0, total: 0 };
+  let summary = `${counts.total} 会话`;
+  if (counts.waiting > 0) summary += ` · !${counts.waiting} 待确认`;
+  else if (counts.working > 0) summary += ` · ${counts.working} 运行`;
+  else if (counts.error > 0) summary += ` · ${counts.error} 异常`;
+  else if (counts.done > 0) summary = `${counts.done} 已完成`;
+
+  return {
+    w: 184,
+    regionId: "project_context",
+    draw: (x, w, vp) => {
+      drawAccentCard(defs, vp, {
+        clipId: "clip_proj_ctx",
+        x,
+        w,
+        cardH,
+        fill: SURFACE_ALT,
+        borderColor: DIVIDER_COLOR,
+        borderWidth: 1,
+        accentColor: st.accent,
+        accentW: 3,
+      });
+      const bx = x + 12;
+      const by = MARGIN_Y + 7;
+      const maxTitleW = w - 34;
+      const fittedTitle = truncateToWidth(project.repo, maxTitleW, 12, false);
+      const fittedSub = truncateToWidth(summary, w - 22, 11, true);
+      vp.push(
+        iconFolder(bx + 6, by + 8, st.accent),
+        `<text x="${(bx + 17).toFixed(1)}" y="${by + 12}" font-family="Sans" font-weight="bold" font-size="12" fill="${st.fg}">${escapeXml(fittedTitle)}</text>`,
+        `<text x="${bx.toFixed(1)}" y="${MARGIN_Y + cardH - 9}" font-family="Monospace" font-size="11" fill="${st.sub}">${escapeXml(fittedSub)}</text>`
       );
     },
   };
@@ -460,48 +832,64 @@ function buildSessionCards({ defs, sessions, viewportW, cardH, fullBar, demoMode
         );
 
         const badge = AGENT_BADGE_COLOR[s.agentType] || { bg: st.badgeBg, fg: st.fg };
-        const badgeW = Math.max(44, s.agentTag.length * 8.5 + 14);
-        const by = MARGIN_Y + 7;
+        const badgeW = Math.max(46, s.agentTag.length * 8.8 + 14);
+        const by = MARGIN_Y + 6;
         const elapsedLabel = demoMode
           ? `DEMO · ${formatElapsed(now - s.startedAt)}`
           : formatElapsed(now - s.startedAt);
 
         const statusIndicator = isWaiting
-          ? iconAlert(bx + badgeW + 13, by + 9, st.accent)
+          ? iconAlert(bx + badgeW + 13, by + 10, st.accent)
           : s.state === "done"
-            ? iconCheck(bx + badgeW + 12, by + 9, st.accent)
-            : `<circle cx="${(bx + badgeW + 10).toFixed(1)}" cy="${by + 9}" r="3.6" fill="${st.dot}"/>`;
+            ? iconCheck(bx + badgeW + 12, by + 10, st.accent)
+            : `<circle cx="${(bx + badgeW + 10).toFixed(1)}" cy="${by + 10}" r="3.8" fill="${st.dot}"/>`;
         const statusTextX = bx + badgeW + (isWaiting ? 24 : 20);
 
         vp.push(
-          `<rect x="${bx.toFixed(1)}" y="${by}" width="${badgeW}" height="18" rx="4" fill="${badge.bg}"/>`,
-          `<text x="${(bx + badgeW / 2).toFixed(1)}" y="${by + 13}" text-anchor="middle" font-family="Monospace" font-weight="bold" font-size="11" fill="${badge.fg}">${escapeXml(s.agentTag)}</text>`,
+          `<rect x="${bx.toFixed(1)}" y="${by}" width="${badgeW}" height="20" rx="4" fill="${badge.bg}"/>`,
+          `<text x="${(bx + badgeW / 2).toFixed(1)}" y="${by + 14}" text-anchor="middle" font-family="Monospace" font-weight="bold" font-size="11.5" fill="${badge.fg}">${escapeXml(s.agentTag)}</text>`,
           statusIndicator,
-          `<text x="${statusTextX.toFixed(1)}" y="${by + 13.5}" font-family="Sans" font-weight="bold" font-size="14" fill="${st.fg}">${escapeXml(s.statusText)}</text>`,
-          `<text x="${(x + w - 12).toFixed(1)}" y="${by + 13}" text-anchor="end" font-family="Monospace" font-weight="${isWaiting ? "bold" : "normal"}" font-size="12" fill="${st.accent}">${escapeXml(elapsedLabel)}</text>`
+          `<text x="${statusTextX.toFixed(1)}" y="${by + 15}" font-family="Sans" font-weight="bold" font-size="15" fill="${st.fg}">${escapeXml(s.statusText)}</text>`,
+          `<text x="${(x + w - 12).toFixed(1)}" y="${by + 14}" text-anchor="end" font-family="Monospace" font-weight="${isWaiting ? "bold" : "normal"}" font-size="12.5" fill="${st.accent}">${escapeXml(elapsedLabel)}</text>`
         );
 
-        const bottomY = MARGIN_Y + cardH - 9;
-        if (isWaiting && s.toolName) {
-          const toolPrefixW = estimateTextWidth(`${s.toolName} `, 12, true);
-          const cmdText = s.toolSummary || s.title;
-          const shift = marqueeOffset(toolPrefixW + estimateTextWidth(cmdText, 12, true), innerW, timeSec);
+        const bottomY = MARGIN_Y + cardH - 8;
+        if (isWaiting && s.askPrompt?.question) {
+          const optCountTag = s.askPrompt.options?.length ? `[${s.askPrompt.options.length}选] ` : "";
+          const tagW = optCountTag ? estimateTextWidth(optCountTag, 13, true) : 0;
+          const qText = s.askPrompt.question;
+          const shift = marqueeOffset(tagW + estimateTextWidth(qText, 13, false), innerW, timeSec);
           vp.push(
             `<g clip-path="url(#${textClipId})">`,
-            `<text x="${(bx - shift).toFixed(1)}" y="${bottomY}" font-family="Monospace" font-weight="bold" font-size="12" fill="${st.accent}">${escapeXml(s.toolName)}</text>`,
-            `<text x="${(bx + toolPrefixW + 4 - shift).toFixed(1)}" y="${bottomY}" font-family="Monospace" font-size="12" fill="${st.sub}">${escapeXml(cmdText)}</text>`,
+            optCountTag
+              ? `<text x="${(bx - shift).toFixed(1)}" y="${bottomY}" font-family="Monospace" font-weight="bold" font-size="13" fill="${st.accent}">${escapeXml(optCountTag)}</text>`
+              : "",
+            `<text x="${(bx + tagW - shift).toFixed(1)}" y="${bottomY}" font-family="Sans" font-size="13" fill="${st.sub}">${escapeXml(qText)}</text>`,
+            `</g>`
+          );
+        } else if (isWaiting && s.toolName) {
+          const toolPrefixW = estimateTextWidth(`${s.toolName} `, 13, true);
+          const cmdText = s.toolSummary || s.title;
+          const shift = marqueeOffset(toolPrefixW + estimateTextWidth(cmdText, 13, true), innerW, timeSec);
+          vp.push(
+            `<g clip-path="url(#${textClipId})">`,
+            `<text x="${(bx - shift).toFixed(1)}" y="${bottomY}" font-family="Monospace" font-weight="bold" font-size="13" fill="${st.accent}">${escapeXml(s.toolName)}</text>`,
+            `<text x="${(bx + toolPrefixW + 4 - shift).toFixed(1)}" y="${bottomY}" font-family="Monospace" font-size="13" fill="${st.sub}">${escapeXml(cmdText)}</text>`,
             `</g>`
           );
         } else {
-          const toolHint = s.toolSummary
-            ? s.isActiveWorktree
-              ? s.toolSummary
-              : `${s.worktreeName} · ${s.toolSummary}`
-            : `${s.worktreeName} · ${s.title}`;
-          const shift = marqueeOffset(estimateTextWidth(toolHint, 12, true), innerW, timeSec);
+          const toolHint =
+            s.state === "done"
+              ? s.lastMessage || s.title || "已完成"
+              : s.toolSummary
+                ? s.isActiveWorktree
+                  ? s.toolSummary
+                  : `${s.worktreeName} · ${s.toolSummary}`
+                : `${s.worktreeName} · ${s.title}`;
+          const shift = marqueeOffset(estimateTextWidth(toolHint, 13, true), innerW, timeSec);
           vp.push(
             `<g clip-path="url(#${textClipId})">` +
-              `<text x="${(bx - shift).toFixed(1)}" y="${bottomY}" font-family="Monospace" font-size="12" fill="${st.sub}">${escapeXml(toolHint)}</text>` +
+              `<text x="${(bx - shift).toFixed(1)}" y="${bottomY}" font-family="Monospace" font-size="13" fill="${st.sub}">${escapeXml(toolHint)}</text>` +
               `</g>`
           );
         }
@@ -530,11 +918,19 @@ export function renderTouchBar({
   fullBar,
   demoMode = false,
   scrollX = 0,
+  askFeedback = null,
 }) {
   const now = Date.now();
-  const mode = viewModel.mode === "detail" && viewModel.selected ? "detail" : "list";
+  const projects = viewModel.projects || [];
   const sessions = viewModel.sessions || [];
-  const focused = viewModel.selected || viewModel.focused || sessions[0] || null;
+  const mode =
+    viewModel.mode === "detail" && viewModel.selected
+      ? "detail"
+      : viewModel.mode === "project_sessions" && viewModel.selectedProject
+        ? "project_sessions"
+        : "projects";
+  const focused =
+    viewModel.selected || viewModel.selectedProject?.topSession || viewModel.focused || sessions[0] || null;
   const state = focused?.state || "idle";
   const theme = STATE_THEME[state] || STATE_THEME.idle;
 
@@ -548,6 +944,8 @@ export function renderTouchBar({
   const parts = [`<rect x="0" y="0" width="${width}" height="${height}" fill="#000000"/>`];
   const regions = [];
   const sessionTargets = {};
+  const projectTargets = {};
+  const askChoiceTargets = {};
 
   // 1) Left Fixed: Borderless Claude Pixel Pet (54x54 centered in 62x58)
   const mascotAreaW = 62;
@@ -610,6 +1008,37 @@ export function renderTouchBar({
       sel.title ||
       "执行中…";
 
+    const hasAskChoices = isWaiting && Array.isArray(sel.askPrompt?.options) && sel.askPrompt.options.length > 0;
+    const detailCards = hasAskChoices
+      ? buildAskWaitingCards({
+          defs,
+          sel,
+          selTheme,
+          askPrompt: sel.askPrompt,
+          askFeedback,
+          minRibbonW,
+          cardH,
+          now,
+          timeSec,
+          pulse,
+        })
+      : [
+          isWaiting
+            ? buildWaitingDetailCard({ defs, sel, selTheme, headline, latestProgress, minRibbonW, cardH, now, pulse })
+            : buildLiveDetailCard({
+                defs,
+                sel,
+                selTheme,
+                activeChild,
+                historySteps,
+                headline,
+                latestProgress,
+                minRibbonW,
+                cardH,
+                now,
+              }),
+        ];
+
     cards = [
       {
         w: backW,
@@ -621,25 +1050,40 @@ export function renderTouchBar({
           );
         },
       },
-      isWaiting
-        ? buildWaitingDetailCard({ defs, sel, selTheme, headline, latestProgress, minRibbonW, cardH, now, pulse })
-        : buildLiveDetailCard({
-            defs,
-            sel,
-            selTheme,
-            activeChild,
-            historySteps,
-            headline,
-            latestProgress,
-            minRibbonW,
-            cardH,
-            now,
-          }),
+      ...detailCards,
     ];
-  } else if (sessions.length === 0) {
+  } else if (mode === "project_sessions") {
+    const proj = viewModel.selectedProject;
+    const projSessions = viewModel.projectSessions || proj.sessions || [];
+    const backW = 48;
+    const backCard = {
+      w: backW,
+      regionId: "back",
+      draw: (x, w, vp) => {
+        vp.push(
+          `<rect x="${x.toFixed(1)}" y="${MARGIN_Y}" width="${w}" height="${cardH}" rx="${RADIUS}" fill="${CTRL_KEY_BG}"/>`,
+          iconBack(x + w / 2, MARGIN_Y + cardH / 2)
+        );
+      },
+    };
+    const ctxCard = buildProjectContextCard({ defs, project: proj, cardH });
+    const innerViewportW = Math.max(240, viewportW - backW - ctxCard.w - GAP * 2);
+    const sessionCards = buildSessionCards({
+      defs,
+      sessions: projSessions,
+      viewportW: innerViewportW,
+      cardH,
+      fullBar,
+      demoMode,
+      now,
+      timeSec,
+      pulse,
+    });
+    cards = [backCard, ctxCard, ...sessionCards];
+  } else if (projects.length === 0) {
     cards = [buildIdleCard({ viewModel, viewportW, cardH })];
   } else {
-    cards = buildSessionCards({ defs, sessions, viewportW, cardH, fullBar, demoMode, now, timeSec, pulse });
+    cards = buildProjectCards({ defs, projects, viewportW, cardH, fullBar, timeSec, pulse });
   }
 
   // Horizontal scroll layout & hit-region projection
@@ -663,6 +1107,8 @@ export function renderTouchBar({
       if (rx2 - rx1 >= 10) {
         regions.push({ id: c.regionId, x: Math.round(rx1), y: MARGIN_Y, w: Math.round(rx2 - rx1), h: cardH });
         if (c.sessionId) sessionTargets[c.regionId] = c.sessionId;
+        if (c.projectRepo) projectTargets[c.regionId] = c.projectRepo;
+        if (c.askChoice) askChoiceTargets[c.regionId] = c.askChoice;
       }
     }
   }
@@ -709,19 +1155,16 @@ export function renderTouchBar({
     const sel = viewModel.selected;
     const selTheme = STATE_THEME[sel.state] || STATE_THEME.working;
     const isWaiting = sel.state === "waiting";
-    if (isWaiting) {
-      const half = 0.6;
-      parts.push(
-        `<rect x="${focusBtnX}" y="${MARGIN_Y}" width="${focusBtnW}" height="${cardH}" rx="${RADIUS}" fill="${selTheme.softBg}"/>`,
-        `<rect x="${(focusBtnX + half).toFixed(1)}" y="${(MARGIN_Y + half).toFixed(1)}" width="${(focusBtnW - 1.2).toFixed(1)}" height="${(cardH - 1.2).toFixed(1)}" rx="${(RADIUS - half).toFixed(1)}" fill="none" stroke="${selTheme.accent}" stroke-opacity="${pulse.toFixed(2)}" stroke-width="1.2"/>`,
-        iconFocusOrca(focusBtnX + focusBtnW / 2, midY, selTheme.fg)
-      );
-    } else {
-      parts.push(
-        `<rect x="${focusBtnX}" y="${MARGIN_Y}" width="${focusBtnW}" height="${cardH}" rx="${RADIUS}" fill="${CTRL_KEY_BG}"/>`,
-        iconFocusOrca(focusBtnX + focusBtnW / 2, midY, INFO_COLOR)
-      );
-    }
+    const half = 0.6;
+    const btnFill = isWaiting ? selTheme.softBg : "#152842";
+    const btnStroke = isWaiting ? selTheme.accent : INFO_COLOR;
+    const btnStrokeOp = isWaiting ? pulse.toFixed(2) : "0.75";
+    const btnInk = isWaiting ? selTheme.fg : "#93C5FD";
+    parts.push(
+      `<rect x="${focusBtnX}" y="${MARGIN_Y}" width="${focusBtnW}" height="${cardH}" rx="${RADIUS}" fill="${btnFill}"/>`,
+      `<rect x="${(focusBtnX + half).toFixed(1)}" y="${(MARGIN_Y + half).toFixed(1)}" width="${(focusBtnW - 1.2).toFixed(1)}" height="${(cardH - 1.2).toFixed(1)}" rx="${(RADIUS - half).toFixed(1)}" fill="none" stroke="${btnStroke}" stroke-opacity="${btnStrokeOp}" stroke-width="1.2"/>`,
+      iconFocusOrca(focusBtnX + focusBtnW / 2, midY, btnInk)
+    );
     regions.push({ id: "focus_session", x: focusBtnX, y: MARGIN_Y, w: focusBtnW, h: cardH });
   }
   parts.push(
@@ -739,6 +1182,8 @@ export function renderTouchBar({
     svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs>${defs.join("")}</defs>${parts.join("")}</svg>`,
     regions,
     sessionTargets,
+    projectTargets,
+    askChoiceTargets,
     scrollMetrics: { scrollX: clampedScrollX, maxScrollX, viewportX, viewportW, contentW },
   };
 }

@@ -57,11 +57,12 @@ try {
 
   const sessions = buildDemoSessions();
   const cases = [
-    { name: "01-active-list", vm: buildDemoViewModel(sessions, null), scrollX: 0 },
-    { name: "02-detail-progress", vm: buildDemoViewModel(sessions, sessions[0].id), scrollX: 0 },
-    { name: "03-detail-scrolled", vm: buildDemoViewModel(sessions, sessions[0].id), scrollX: 420 },
-    { name: "04-detail-waiting", vm: buildDemoViewModel(sessions, sessions[1].id), scrollX: 0 },
-    { name: "05-idle-empty", vm: buildDemoViewModel([], null), scrollX: 0 },
+    { name: "01-projects-list", vm: buildDemoViewModel(sessions, null, null), scrollX: 0 },
+    { name: "02-project-sessions", vm: buildDemoViewModel(sessions, null, "orca-touchbar"), scrollX: 0 },
+    { name: "03-detail-progress", vm: buildDemoViewModel(sessions, sessions[0].id), scrollX: 0 },
+    { name: "04-detail-scrolled", vm: buildDemoViewModel(sessions, sessions[0].id), scrollX: 420 },
+    { name: "05-detail-waiting", vm: buildDemoViewModel(sessions, sessions[1].id), scrollX: 0 },
+    { name: "06-idle-empty", vm: buildDemoViewModel([], null, null), scrollX: 0 },
   ];
 
   for (const c of cases) {
@@ -112,8 +113,8 @@ try {
     wait: true,
   });
   await new Promise((r) => setTimeout(r, 80));
-  fs.copyFileSync(path.join(tmpDir, "frame.png"), path.join(OUT_DIR, "06-system-dock.png"));
-  console.log(`Rendered 06-system-dock.png (${dockRes.render_ms}ms)`);
+  fs.copyFileSync(path.join(tmpDir, "frame.png"), path.join(OUT_DIR, "07-system-dock.png"));
+  console.log(`Rendered 07-system-dock.png (${dockRes.render_ms}ms)`);
 
   await client.clearLayout();
   client.close();

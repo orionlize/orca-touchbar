@@ -8,13 +8,20 @@ import { fileURLToPath } from "node:url";
 
 import { TouchBarClient } from "../src/tb-slots-client.mjs";
 import { buildCharacterGrid, renderMascotSvg, renderToolPixelIcon } from "../src/pixel-sprite.mjs";
-import { classifyTool, normalizeState, parseOrcaWorktreePs } from "../src/orca-monitor.mjs";
+import { OrcaMonitor, classifyTool, groupSessionsByProject, normalizeState, parseOrcaWorktreePs } from "../src/orca-monitor.mjs";
 import {
   buildWorktreeSelector,
   focusOrcaSession,
   focusOrcaWindow,
   matchTerminalHandle,
 } from "../src/orca-focus.mjs";
+import {
+  buildChoiceKeystrokes,
+  extractAskPromptFromToolInput,
+  inspectWaitingSessionPrompt,
+  parseTerminalScreenPrompt,
+  respondToOrcaAsk,
+} from "../src/orca-ask.mjs";
 import {
   estimateTextWidth,
   renderMinimizedDock,
@@ -69,7 +76,7 @@ test("pixel-sprite builds valid 18x18 grids for all states and tool categories",
   }
 });
 
-test("orca-monitor filters out completed/idle sessions and prioritizes waiting > working", () => {
+test("orca-monitor retains completed sessions, groups by project, and prioritizes waiting > working > error > done", () => {
   const now = 1_800_000_000_000;
   const mockPs = {
     ok: true,
@@ -86,7 +93,8 @@ test("orca-monitor filters out completed/idle sessions and prioritizes waiting >
               paneKey: "ses-done",
               agentType: "claude",
               state: "done",
-              conversationName: "Finished task (should be hidden)",
+              conversationName: "Finished task (should be retained)",
+              lastAssistantMessage: "All checks passed",
               updatedAt: now - 10_000,
               stateStartedAt: now - 50_000,
             },
@@ -128,6 +136,24 @@ test("orca-monitor filters out completed/idle sessions and prioritizes waiting >
             },
           ],
         },
+        {
+          worktreeId: "wt-3",
+          repo: "repo-c",
+          displayName: "Worktree C",
+          isActive: false,
+          isArchived: false,
+          agents: [
+            {
+              paneKey: "ses-done-only",
+              agentType: "codex",
+              state: "idle",
+              mainAgent: { outcome: "completed" },
+              conversationName: "Completed via outcome",
+              updatedAt: now - 30_000,
+              stateStartedAt: now - 90_000,
+            },
+          ],
+        },
       ],
     },
   };
@@ -138,15 +164,59 @@ test("orca-monitor filters out completed/idle sessions and prioritizes waiting >
   assert.equal(normalizeState({ state: "working" }), "working");
   assert.equal(normalizeState({ state: "needs_approval" }), "waiting");
   assert.equal(normalizeState({ state: "done", interrupted: true }), "error");
+  assert.equal(normalizeState({ state: "idle", mainAgent: { outcome: "completed" } }), "done");
 
   const parsed = parseOrcaWorktreePs(mockPs, now);
-  // Only active sessions (waiting + working); done & idle excluded
-  assert.equal(parsed.sessions.length, 2);
+  // waiting + working + done retained; pure idle excluded
+  assert.equal(parsed.sessions.length, 4);
   assert.equal(parsed.counts.waiting, 1);
   assert.equal(parsed.counts.working, 1);
+  assert.equal(parsed.counts.done, 2);
   assert.equal(parsed.sessions[0].id, "ses-wait");
   assert.equal(parsed.sessions[1].id, "ses-work");
+  assert.equal(parsed.sessions[2].id, "ses-done");
+  assert.equal(parsed.sessions[3].id, "ses-done-only");
   assert.equal(parsed.sessions[1].toolCategory, "execute");
+
+  // Projects grouped and ordered by highest-priority session: repo-b (waiting) > repo-a (working+done) > repo-c (done)
+  assert.equal(parsed.projects.length, 3);
+  assert.deepEqual(
+    parsed.projects.map((p) => p.repo),
+    ["repo-b", "repo-a", "repo-c"]
+  );
+  assert.equal(parsed.projects[1].counts.working, 1);
+  assert.equal(parsed.projects[1].counts.done, 1);
+  assert.equal(parsed.projects[2].state, "done");
+
+  // 3-level navigation state machine: L1 (projects) -> L2 (project_sessions) -> L3 (detail) -> L2 -> L1
+  const monitor = new OrcaMonitor();
+  monitor.snapshot = { ...parsed, orcaReachable: true, error: null };
+  assert.equal(monitor.getViewModel().mode, "projects");
+
+  monitor.selectProject("repo-a");
+  let vm = monitor.getViewModel();
+  assert.equal(vm.mode, "project_sessions");
+  assert.equal(vm.selectedProject.repo, "repo-a");
+  assert.deepEqual(
+    vm.projectSessions.map((s) => s.id),
+    ["ses-work", "ses-done"]
+  );
+
+  monitor.selectSession("ses-done");
+  vm = monitor.getViewModel();
+  assert.equal(vm.mode, "detail");
+  assert.equal(vm.selected.id, "ses-done");
+  assert.equal(vm.selectedProject.repo, "repo-a");
+
+  monitor.goBack();
+  vm = monitor.getViewModel();
+  assert.equal(vm.mode, "project_sessions");
+  assert.equal(vm.selectedProject.repo, "repo-a");
+
+  monitor.goBack();
+  vm = monitor.getViewModel();
+  assert.equal(vm.mode, "projects");
+  assert.equal(vm.selectedProject, null);
 });
 
 test("renders active list, detail progress view, and full-bar switch through real tb-slotsd --headless", async (t) => {
@@ -196,8 +266,43 @@ test("renders active list, detail progress view, and full-bar switch through rea
   sessions[0].id =
     "structured-agent-session-antigravity_1a61e214_3157_4cb1_998d_f7ea07740e22:29a7a637-e256-447c-a77e-58fedf85bd7d";
 
-  // 1) Active sessions list view
-  const listVm = buildDemoViewModel(sessions, null);
+  // 1) L1 Projects list view
+  const projectsVm = buildDemoViewModel(sessions, null, null);
+  assert.equal(projectsVm.mode, "projects");
+  const projectsFrame = renderTouchBar({
+    width: slot.width,
+    height: slot.height,
+    viewModel: projectsVm,
+    tick: 0,
+    fps: 8,
+    fullBar: false,
+    demoMode: false,
+  });
+  for (const r of projectsFrame.regions) {
+    assert.ok(Buffer.byteLength(r.id, "utf8") <= 64, `region id <= 64 bytes: ${r.id}`);
+  }
+  const projRes = await client.render("orca_pixel_bar", {
+    svg: projectsFrame.svg,
+    regions: projectsFrame.regions,
+    wait: true,
+  });
+  assert.equal(projRes.ok, true);
+  assert.equal(projRes.rendered, true);
+
+  // Tap first project card -> verify region is "project:0" targeting "orca-touchbar"
+  const proj0Region = projectsFrame.regions.find((r) => r.id === "project:0");
+  assert.ok(proj0Region, "project:0 region present");
+  assert.equal(projectsFrame.projectTargets["project:0"], "orca-touchbar");
+
+  const tapProjPromise = new Promise((resolve) => client.once("tap", resolve));
+  await client.debugTouch("down", slot.x + proj0Region.x + 20, 30);
+  await client.debugTouch("up", slot.x + proj0Region.x + 20, 30);
+  const tapProjEv = await tapProjPromise;
+  assert.equal(tapProjEv.region, "project:0");
+
+  // 2) L2 Project sessions list view (includes waiting, working, and done sessions)
+  const listVm = buildDemoViewModel(sessions, null, "orca-touchbar");
+  assert.equal(listVm.mode, "project_sessions");
   const listFrame = renderTouchBar({
     width: slot.width,
     height: slot.height,
@@ -207,6 +312,8 @@ test("renders active list, detail progress view, and full-bar switch through rea
     fullBar: false,
     demoMode: false,
   });
+  assert.ok(listFrame.regions.some((r) => r.id === "back"), "back button present in L2 project_sessions view");
+  assert.ok(listFrame.regions.some((r) => r.id === "project_context"), "project context anchor present in L2");
   for (const r of listFrame.regions) {
     assert.ok(Buffer.byteLength(r.id, "utf8") <= 64, `region id <= 64 bytes: ${r.id}`);
   }
@@ -218,10 +325,10 @@ test("renders active list, detail progress view, and full-bar switch through rea
   assert.equal(listRes.ok, true);
   assert.equal(listRes.rendered, true);
 
-  // Tap first session card -> verify region is "session:0"
+  // Tap first session card in L2 -> verify region is "session:0"
   const ses0Region = listFrame.regions.find((r) => r.id === "session:0");
   assert.ok(ses0Region, "session:0 region present");
-  assert.equal(listFrame.sessionTargets["session:0"], sessions[0].id);
+  assert.equal(listFrame.sessionTargets["session:0"], listVm.projectSessions[0].id);
 
   const tapSesPromise = new Promise((resolve) => client.once("tap", resolve));
   await client.debugTouch("down", slot.x + ses0Region.x + 20, 30);
@@ -269,11 +376,19 @@ test("renders active list, detail progress view, and full-bar switch through rea
   ]);
   const fullSlot = fullLayout.slots[0];
   assert.equal(fullSlot.width, 2008);
-  const manySessions = [...sessions, ...sessions.map((s, i) => ({ ...s, id: `${s.id}-extra-${i}` }))];
+  const manyProjects = [
+    ...sessions,
+    ...["alpha-app", "beta-api", "gamma-cli"].map((repo, i) => ({
+      ...sessions[0],
+      id: `extra-proj-${i}`,
+      repo,
+      worktreeName: repo,
+    })),
+  ];
   const scrolledList = renderTouchBar({
     width: fullSlot.width,
     height: fullSlot.height,
-    viewModel: buildDemoViewModel(manySessions, null),
+    viewModel: buildDemoViewModel(manyProjects, null, null),
     tick: 3,
     fps: 8,
     fullBar: true,
@@ -615,4 +730,290 @@ test("Orca plugin worker activates, connects to tb-slotsd, updates status bar, a
     await new Promise((r) => setTimeout(r, 150));
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("orca-ask parses toolInput schemas, terminal TUI menus, and dispatches Touch Bar choice responses", async () => {
+  // 1) Antigravity ask_question schema
+  const agyPrompt = extractAskPromptFromToolInput("ask_question", {
+    questions: [
+      {
+        question: "选择默认 Touch Bar 布局？",
+        is_multi_select: false,
+        options: ["(Recommended) 混合模式", "全宽接管", "取消"],
+      },
+    ],
+  });
+  assert.ok(agyPrompt);
+  assert.equal(agyPrompt.kind, "question");
+  assert.equal(agyPrompt.question, "选择默认 Touch Bar 布局？");
+  assert.equal(agyPrompt.options.length, 3);
+  assert.equal(agyPrompt.options[0].label, "混合模式");
+  assert.equal(agyPrompt.options[0].recommended, true);
+  assert.equal(agyPrompt.options[0].tone, "primary");
+  assert.equal(agyPrompt.options[2].tone, "danger");
+
+  // 2) Claude Code AskUserQuestion schema
+  const claudePrompt = extractAskPromptFromToolInput("AskUserQuestion", {
+    questions: [
+      {
+        question: "Which auth strategy?",
+        multiSelect: false,
+        options: [
+          { label: "JWT", description: "Stateless bearer token" },
+          { label: "Session Cookie", description: "Server-side store" },
+        ],
+      },
+    ],
+  });
+  assert.ok(claudePrompt);
+  assert.equal(claudePrompt.options[0].label, "JWT");
+  assert.equal(claudePrompt.options[0].description, "Stateless bearer token");
+
+  // 3) Terminal TUI numbered menu with cursor
+  const screenPrompt = parseTerminalScreenPrompt(
+    [
+      "╭──────────────────────────────────────────╮",
+      "│ Do you want to allow `cargo test`?       │",
+      "│ ❯ 1. Yes                                 │",
+      "│   2. Yes, allow all during this session  │",
+      "│   3. No                                  │",
+      "╰──────────────────────────────────────────╯",
+      "Esc to cancel · Enter to confirm",
+    ],
+    { toolName: "run_command" }
+  );
+  assert.ok(screenPrompt);
+  assert.equal(screenPrompt.inputMode, "cursor");
+  assert.equal(screenPrompt.cursorIndex, 0);
+  assert.equal(screenPrompt.options.length, 3);
+  assert.equal(screenPrompt.options[0].tone, "primary");
+  assert.equal(screenPrompt.options[2].tone, "danger");
+  assert.deepEqual(buildChoiceKeystrokes(screenPrompt, screenPrompt.options[0]), ["\r"]);
+  assert.deepEqual(buildChoiceKeystrokes(screenPrompt, screenPrompt.options[2]), ["\x1b[B", "\x1b[B", "\r"]);
+
+  // 4) [Y/n] terminal confirmation prompt
+  const ynPrompt = parseTerminalScreenPrompt(["Apply database migration? [Y/n]"]);
+  assert.ok(ynPrompt);
+  assert.equal(ynPrompt.inputMode, "yesno");
+  assert.equal(ynPrompt.options.length, 2);
+  assert.deepEqual(buildChoiceKeystrokes(ynPrompt, ynPrompt.options[0]), ["y\r"]);
+  assert.deepEqual(buildChoiceKeystrokes(ynPrompt, ynPrompt.options[1]), ["n\r"]);
+
+  // 5) Dispatching a choice to a terminal-backed waiting session
+  const calls = [];
+  const fakeExec = (cmd, args, _opts, cb) => {
+    calls.push({ cmd, args });
+    if (args[0] === "terminal" && args[1] === "read") {
+      cb(
+        null,
+        JSON.stringify({
+          ok: true,
+          result: {
+            terminal: {
+              tail: [
+                "Choose deployment target:",
+                "❯ 1. Staging (Recommended)",
+                "  2. Production",
+                "  3. Cancel",
+              ],
+            },
+          },
+        }),
+        ""
+      );
+      return;
+    }
+    if (args[0] === "terminal" && args[1] === "send") {
+      cb(null, JSON.stringify({ ok: true }), "");
+      return;
+    }
+    cb(new Error(`unexpected call: ${cmd} ${args.join(" ")}`));
+  };
+
+  const termSession = {
+    id: "term_abc123",
+    paneKey: "term_abc123",
+    state: "waiting",
+    toolName: "ask_question",
+    toolSummary: "Choose deployment target",
+  };
+  const inspected = await inspectWaitingSessionPrompt(termSession, {
+    orcaBin: "/bin/orca",
+    execFileImpl: fakeExec,
+  });
+  assert.ok(inspected);
+  assert.equal(inspected.terminalHandle, "term_abc123");
+  assert.equal(inspected.canRespondDirectly, true);
+
+  termSession.askPrompt = inspected;
+  const sendRes = await respondToOrcaAsk(termSession, inspected.options[1], {
+    orcaBin: "/bin/orca",
+    execFileImpl: fakeExec,
+    stepDelayMs: 0,
+  });
+  assert.equal(sendRes.ok, true);
+  assert.equal(sendRes.mode, "terminal_send");
+  const sendCalls = calls.filter((c) => c.args[0] === "terminal" && c.args[1] === "send");
+  assert.equal(sendCalls.length, 2);
+  assert.equal(sendCalls[0].args[sendCalls[0].args.indexOf("--text") + 1], "\x1b[B");
+  assert.equal(sendCalls[1].args[sendCalls[1].args.indexOf("--text") + 1], "\r");
+  assert.ok(!sendCalls[0].args.includes("--enter"), "must send raw PTY bytes without --enter");
+
+  // 6) Structured chat session falls back to focusing Orca
+  const chatCalls = [];
+  const fakeChatExec = (cmd, args, _opts, cb) => {
+    chatCalls.push({ cmd, args });
+    if (args[0] === "worktree" && args[1] === "activate") {
+      cb(null, JSON.stringify({ ok: true }), "");
+      return;
+    }
+    if (cmd === "niri" && args[2] === "windows") {
+      cb(null, JSON.stringify([{ id: 7, app_id: "orca", title: "Orca" }]), "");
+      return;
+    }
+    if (cmd === "niri" && args[2] === "focus-window") {
+      cb(null, "", "");
+      return;
+    }
+    cb(new Error(`unexpected: ${cmd} ${args.join(" ")}`));
+  };
+  const chatRes = await respondToOrcaAsk(
+    {
+      id: "structured-agent-session-antigravity_1",
+      paneKey: "structured-agent-session-antigravity_1",
+      worktreeIdentity: "wt2:local:demo",
+      state: "waiting",
+      askPrompt: agyPrompt,
+    },
+    agyPrompt.options[0],
+    {
+      orcaBin: "/bin/orca",
+      execFileImpl: fakeChatExec,
+      env: { XDG_CURRENT_DESKTOP: "niri", NIRI_SOCKET: "/tmp/niri.sock" },
+    }
+  );
+  assert.equal(chatRes.ok, true);
+  assert.equal(chatRes.mode, "focused_orca");
+});
+
+test("renderTouchBar renders interactive ask_choice regions and feedback in detail waiting mode", () => {
+  const sessions = buildDemoSessions();
+  const waiting = sessions.find((s) => s.id === "demo-waiting");
+  assert.ok(waiting?.askPrompt?.options?.length === 3, "demo waiting session exposes 3 ask choices");
+
+  const vm = buildDemoViewModel(sessions, waiting.id);
+  const frame = renderTouchBar({
+    width: 1750,
+    height: 60,
+    viewModel: vm,
+    tick: 0,
+    fps: 8,
+    fullBar: false,
+    demoMode: false,
+    scrollX: 0,
+  });
+
+  const choiceRegions = frame.regions.filter((r) => r.id.startsWith("ask_choice:"));
+  assert.equal(choiceRegions.length, 3, "renders 3 tappable ask_choice regions");
+  assert.equal(Object.keys(frame.askChoiceTargets).length, 3);
+  assert.equal(frame.askChoiceTargets["ask_choice:0"].option.label, "混合模式");
+  assert.ok(frame.svg.includes("等待回应"));
+  assert.ok(frame.svg.includes("混合模式"));
+  assert.ok(frame.svg.includes("全宽接管"));
+  assert.ok(frame.svg.includes("暂不安装"));
+
+  // Feedback state highlights the selected option
+  const fbFrame = renderTouchBar({
+    width: 1750,
+    height: 60,
+    viewModel: vm,
+    tick: 1,
+    fps: 8,
+    fullBar: false,
+    demoMode: false,
+    scrollX: 0,
+    askFeedback: { sessionId: waiting.id, optionIndex: 0, message: "已回应: 混合模式" },
+  });
+  assert.ok(fbFrame.svg.includes("已回应: 混合模式"));
+});
+
+test("OrcaMonitor auto-enters waiting ask sessions and respects manual dismissal", () => {
+  const monitor = new OrcaMonitor();
+  const autoFocused = [];
+  monitor.on("auto_focus_ask", (s) => autoFocused.push(s.id));
+
+  const askSession = {
+    id: "ses-ask-1",
+    repo: "orca-touchbar",
+    state: "waiting",
+    statusText: "等待回应",
+    toolName: "ask_question",
+    askPrompt: {
+      kind: "question",
+      question: "选择部署环境？",
+      options: [
+        { index: 0, key: "1", label: "Staging", tone: "primary" },
+        { index: 1, key: "2", label: "Production", tone: "neutral" },
+      ],
+    },
+    updatedAt: Date.now(),
+  };
+  const workSession = {
+    id: "ses-work-1",
+    repo: "other-repo",
+    state: "working",
+    statusText: "执行命令",
+    updatedAt: Date.now() - 1000,
+  };
+
+  monitor.snapshot = {
+    sessions: [askSession, workSession],
+    projects: groupSessionsByProject([askSession, workSession]),
+    counts: { waiting: 1, working: 1, error: 0, done: 0, total: 2 },
+    fetchedAt: Date.now(),
+    orcaReachable: true,
+    error: null,
+  };
+
+  // 1) Auto-enters ask session directly into detail view
+  const entered = monitor.maybeAutoEnterAsk();
+  assert.equal(entered?.id, "ses-ask-1");
+  assert.equal(monitor.getViewModel().mode, "detail");
+  assert.equal(monitor.getViewModel().selected?.id, "ses-ask-1");
+  assert.deepEqual(autoFocused, ["ses-ask-1"]);
+
+  // 2) Calling again for the same ask does not re-emit
+  assert.equal(monitor.maybeAutoEnterAsk(), null);
+  assert.equal(autoFocused.length, 1);
+
+  // 3) User taps Back -> dismissed for this waiting cycle, should not yank user back
+  monitor.goBack();
+  assert.equal(monitor.getViewModel().mode, "project_sessions");
+  assert.equal(monitor.maybeAutoEnterAsk(), null);
+  assert.equal(monitor.getViewModel().mode, "project_sessions");
+
+  // 4) Session leaves waiting, then later enters a new ask -> auto-enters again
+  const resumedSession = { ...askSession, state: "working", askPrompt: null };
+  monitor.snapshot.sessions = [resumedSession, workSession];
+  monitor.snapshot.projects = groupSessionsByProject(monitor.snapshot.sessions);
+  assert.equal(monitor.maybeAutoEnterAsk(), null);
+
+  const nextAskSession = {
+    ...askSession,
+    state: "waiting",
+    askPrompt: {
+      kind: "question",
+      question: "是否运行发布脚本？",
+      options: [
+        { index: 0, key: "1", label: "是", tone: "primary" },
+        { index: 1, key: "2", label: "否", tone: "danger" },
+      ],
+    },
+  };
+  monitor.snapshot.sessions = [nextAskSession, workSession];
+  monitor.snapshot.projects = groupSessionsByProject(monitor.snapshot.sessions);
+  const reEntered = monitor.maybeAutoEnterAsk();
+  assert.equal(reEntered?.id, "ses-ask-1");
+  assert.equal(monitor.getViewModel().mode, "detail");
+  assert.deepEqual(autoFocused, ["ses-ask-1", "ses-ask-1"]);
 });

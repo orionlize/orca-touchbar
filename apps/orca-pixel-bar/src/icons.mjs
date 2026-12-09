@@ -4,20 +4,20 @@
  */
 
 export function iconBack(cx, cy) {
-  const x = cx - 10;
-  const y = cy - 10;
+  const x = cx - 11.5;
+  const y = cy - 11.5;
   return (
-    `<g transform="translate(${x.toFixed(1)},${y.toFixed(1)}) scale(0.8333)" fill="none" stroke="#E5E7EB" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">` +
+    `<g transform="translate(${x.toFixed(1)},${y.toFixed(1)}) scale(0.9583)" fill="none" stroke="#E5E7EB" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">` +
     `<path d="M15 18l-6-6 6-6"/>` +
     `</g>`
   );
 }
 
 export function iconSystem(cx, cy) {
-  const x = cx - 10;
-  const y = cy - 10;
+  const x = cx - 11.5;
+  const y = cy - 11.5;
   return (
-    `<g transform="translate(${x.toFixed(1)},${y.toFixed(1)}) scale(0.8333)" fill="none" stroke="#E5E7EB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">` +
+    `<g transform="translate(${x.toFixed(1)},${y.toFixed(1)}) scale(0.9583)" fill="none" stroke="#E5E7EB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">` +
     `<rect x="3" y="4" width="7" height="7" rx="1.5"/>` +
     `<rect x="14" y="4" width="7" height="7" rx="1.5"/>` +
     `<rect x="3" y="14" width="7" height="7" rx="1.5"/>` +
@@ -27,10 +27,10 @@ export function iconSystem(cx, cy) {
 }
 
 export function iconExpand(cx, cy) {
-  const x = cx - 9.5;
-  const y = cy - 9.5;
+  const x = cx - 11;
+  const y = cy - 11;
   return (
-    `<g transform="translate(${x.toFixed(1)},${y.toFixed(1)}) scale(0.7917)" fill="none" stroke="#E5E7EB" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">` +
+    `<g transform="translate(${x.toFixed(1)},${y.toFixed(1)}) scale(0.9167)" fill="none" stroke="#E5E7EB" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">` +
     `<polyline points="15 3 21 3 21 9"/>` +
     `<polyline points="9 21 3 21 3 15"/>` +
     `<line x1="21" y1="3" x2="14" y2="10"/>` +
@@ -40,10 +40,10 @@ export function iconExpand(cx, cy) {
 }
 
 export function iconCollapse(cx, cy) {
-  const x = cx - 9.5;
-  const y = cy - 9.5;
+  const x = cx - 11;
+  const y = cy - 11;
   return (
-    `<g transform="translate(${x.toFixed(1)},${y.toFixed(1)}) scale(0.7917)" fill="none" stroke="#E5E7EB" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">` +
+    `<g transform="translate(${x.toFixed(1)},${y.toFixed(1)}) scale(0.9167)" fill="none" stroke="#E5E7EB" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">` +
     `<polyline points="4 14 10 14 10 20"/>` +
     `<polyline points="20 10 14 10 14 4"/>` +
     `<line x1="14" y1="10" x2="21" y2="3"/>` +
@@ -85,13 +85,33 @@ export function iconSpark(cx, cy, color = "#D8B4FE") {
 }
 
 export function iconFocusOrca(cx, cy, color = "#60A5FA") {
-  const x = cx - 10;
-  const y = cy - 10;
+  const x = cx - 11.5;
+  const y = cy - 11.5;
   return (
-    `<g transform="translate(${x.toFixed(1)},${y.toFixed(1)}) scale(0.8333)" fill="none" stroke="${color}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">` +
+    `<g transform="translate(${x.toFixed(1)},${y.toFixed(1)}) scale(0.9583)" fill="none" stroke="${color}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">` +
     `<path d="M15 3h6v6"/>` +
     `<path d="M10 14L21 3"/>` +
     `<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>` +
+    `</g>`
+  );
+}
+
+export function iconFolder(cx, cy, color = "#F59E0B") {
+  const x = cx - 8;
+  const y = cy - 8;
+  return (
+    `<g transform="translate(${x.toFixed(1)},${y.toFixed(1)}) scale(0.6667)" fill="none" stroke="${color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">` +
+    `<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>` +
+    `</g>`
+  );
+}
+
+export function iconChevronRight(cx, cy, color = "#8E94AA") {
+  const x = cx - 6.5;
+  const y = cy - 6.5;
+  return (
+    `<g transform="translate(${x.toFixed(1)},${y.toFixed(1)}) scale(0.5417)" fill="none" stroke="${color}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">` +
+    `<path d="M9 18l6-6-6-6"/>` +
     `</g>`
   );
 }

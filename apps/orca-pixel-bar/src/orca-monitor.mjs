@@ -1,6 +1,11 @@
 import { EventEmitter } from "node:events";
 import { execFile } from "node:child_process";
 import path from "node:path";
+import {
+  extractAskPromptFromToolInput,
+  inspectWaitingSessionPrompt,
+  isAskToolName,
+} from "./orca-ask.mjs";
 
 const AGENT_SHORT_NAMES = {
   antigravity: "AGY",
@@ -63,17 +68,20 @@ export function normalizeState(agent) {
   if (Array.isArray(agent?.children) && agent.children.some((c) => normalizeState(c) === "working")) {
     return "working";
   }
-  if (/(done|complete|finish|success)/.test(raw)) {
+  if (/(done|complete|finish|success)/.test(raw) || /(done|complete|finish|success)/.test(outcome)) {
     return "done";
   }
   return "idle";
 }
 
-/** Whether a normalized session counts as active (completed/idle sessions are excluded). */
-export function isSessionActive(session, now = Date.now()) {
-  if (session.state === "waiting" || session.state === "working") return true;
-  if (session.state === "error" && now - session.updatedAt < ACTIVE_ERROR_WINDOW_MS) return true;
-  return false;
+/** Whether a normalized session should be displayed (waiting, working, error, and finished/done sessions). */
+export function isSessionActive(session) {
+  return (
+    session.state === "waiting" ||
+    session.state === "working" ||
+    session.state === "error" ||
+    session.state === "done"
+  );
 }
 
 /**
@@ -81,6 +89,8 @@ export function isSessionActive(session, now = Date.now()) {
  */
 export function summarizeToolInput(toolName, toolInput) {
   if (toolInput === null || toolInput === undefined) return "";
+  const askPrompt = extractAskPromptFromToolInput(toolName, toolInput);
+  if (askPrompt?.question) return askPrompt.question;
   let raw = "";
   if (typeof toolInput === "string") {
     raw = toolInput;
@@ -116,7 +126,12 @@ export function summarizeToolInput(toolName, toolInput) {
  * Derive localized status text for an agent session.
  */
 export function buildStatusText(state, toolCategory, agent) {
-  if (state === "waiting") return "等待确认";
+  if (state === "waiting") {
+    if (isAskToolName(agent?.toolName) || agent?.askPrompt?.kind === "question") {
+      return "等待回应";
+    }
+    return "等待确认";
+  }
   if (state === "error") return agent?.interrupted ? "已中断" : "执行异常";
   if (state === "done") return "已完成";
   if (state === "idle") return "空闲待命";
@@ -140,7 +155,60 @@ function priorityTier(session) {
   if (session.state === "waiting") return 0;
   if (session.state === "working") return session.isActiveWorktree ? 1 : 2;
   if (session.state === "error") return 3;
-  return 4;
+  if (session.state === "done") return 4;
+  return 5;
+}
+
+/**
+ * Group normalized sessions by project (`repo`) and sort projects by highest-priority state.
+ */
+export function groupSessionsByProject(sessions = []) {
+  const byRepo = new Map();
+  for (const s of sessions) {
+    const repo = s.repo || "orca";
+    let list = byRepo.get(repo);
+    if (!list) {
+      list = [];
+      byRepo.set(repo, list);
+    }
+    list.push(s);
+  }
+
+  const projects = [];
+  for (const [repo, list] of byRepo.entries()) {
+    const sorted = [...list].sort((a, b) => {
+      const ta = priorityTier(a);
+      const tb = priorityTier(b);
+      if (ta !== tb) return ta - tb;
+      return (b.updatedAt || 0) - (a.updatedAt || 0);
+    });
+    const counts = { waiting: 0, working: 0, error: 0, done: 0, total: sorted.length };
+    let latestUpdatedAt = 0;
+    let hasActiveWorktree = false;
+    for (const s of sorted) {
+      if (counts[s.state] !== undefined) counts[s.state]++;
+      if ((s.updatedAt || 0) > latestUpdatedAt) latestUpdatedAt = s.updatedAt || 0;
+      if (s.isActiveWorktree) hasActiveWorktree = true;
+    }
+    const topSession = sorted[0];
+    projects.push({
+      repo,
+      sessions: sorted,
+      counts,
+      state: topSession?.state || "idle",
+      isActiveWorktree: hasActiveWorktree,
+      priorityTier: topSession ? priorityTier(topSession) : 5,
+      updatedAt: latestUpdatedAt,
+      topSession,
+    });
+  }
+
+  projects.sort((a, b) => {
+    if (a.priorityTier !== b.priorityTier) return a.priorityTier - b.priorityTier;
+    return b.updatedAt - a.updatedAt;
+  });
+
+  return projects;
 }
 
 function parseChildren(rawChildren, now) {
@@ -189,6 +257,7 @@ export function parseOrcaWorktreePs(payload, now = Date.now()) {
 
       const toolName = a.toolName ? String(a.toolName) : null;
       const toolCategory = state === "working" || state === "waiting" ? classifyTool(toolName) : null;
+      const askPrompt = state === "waiting" ? extractAskPromptFromToolInput(toolName, a.toolInput) : null;
       const toolSummary = state === "working" || state === "waiting" ? summarizeToolInput(toolName, a.toolInput) : "";
       const agentType = String(a.agentType || "agent").toLowerCase();
       const agentTag = AGENT_SHORT_NAMES[agentType] || agentType.toUpperCase().slice(0, 6);
@@ -212,10 +281,11 @@ export function parseOrcaWorktreePs(payload, now = Date.now()) {
         agentType,
         agentTag,
         state,
-        statusText: buildStatusText(state, toolCategory, a),
+        statusText: buildStatusText(state, toolCategory, { ...a, askPrompt }),
         toolName,
         toolCategory,
         toolSummary,
+        askPrompt,
         title,
         prompt: cleanText(a.prompt || "", 240),
         lastMessage: cleanText(a.lastAssistantMessage || "", 240),
@@ -240,13 +310,28 @@ export function parseOrcaWorktreePs(payload, now = Date.now()) {
     waiting: 0,
     working: 0,
     error: 0,
+    done: 0,
     total: sessions.length,
   };
   for (const s of sessions) {
     if (counts[s.state] !== undefined) counts[s.state]++;
   }
 
-  return { sessions, counts, fetchedAt: now };
+  const projects = groupSessionsByProject(sessions);
+  return { sessions, projects, counts, fetchedAt: now };
+}
+
+export function buildAskSignature(session) {
+  if (!session || session.state !== "waiting") return null;
+  const prompt = session.askPrompt;
+  const q = prompt?.question || session.toolName || session.toolSummary || "";
+  const opts = Array.isArray(prompt?.options) ? prompt.options.map((o) => o.label).join("|") : "";
+  return `${session.id}::${q}::${opts}`;
+}
+
+export function isInteractiveAskSession(session) {
+  if (!session || session.state !== "waiting") return false;
+  return true;
 }
 
 /**
@@ -259,6 +344,10 @@ export class OrcaMonitor extends EventEmitter {
     this.pollMs = options.pollMs ?? 1200;
     this.limit = options.limit ?? 50;
     this.timeoutMs = options.timeoutMs ?? 4000;
+    this.autoEnterAsk = options.autoEnterAsk !== false;
+    this.orcaHost = options.orcaHost || null;
+    this.resolveTerminalHandle =
+      typeof options.resolveTerminalHandle === "function" ? options.resolveTerminalHandle : null;
 
     this._timer = null;
     this._inFlight = false;
@@ -266,13 +355,23 @@ export class OrcaMonitor extends EventEmitter {
     this._prevStates = new Map();
     /** @type {Map<string, Array<{ label: string, detail: string, category: string, at: number, active: boolean }>>} */
     this._stepHistory = new Map();
+    /** @type {Map<string, { askPrompt: object | null, fetchedAt: number }>} */
+    this._askPromptCache = new Map();
+    this._inspectingAskIds = new Set();
+    /** Signatures of ask prompts we already auto-entered. */
+    this._autoHandledAsks = new Set();
+    /** Waiting session IDs the user explicitly navigated away from during the current waiting cycle. */
+    this._dismissedWaitingIds = new Set();
 
-    /** When non-null, UI renders the detailed execution progress for this session. */
+    /** When non-null, UI renders sessions belonging to this project (L2). */
+    this.selectedProject = null;
+    /** When non-null, UI renders the detailed execution progress for this session (L3). */
     this.selectedId = null;
 
     this.snapshot = {
       sessions: [],
-      counts: { waiting: 0, working: 0, error: 0, total: 0 },
+      projects: [],
+      counts: { waiting: 0, working: 0, error: 0, done: 0, total: 0 },
       fetchedAt: Date.now(),
       orcaReachable: false,
       error: null,
@@ -294,14 +393,162 @@ export class OrcaMonitor extends EventEmitter {
     }
   }
 
+  dismissWaitingSession(sessionId) {
+    if (!sessionId) return;
+    const found = this.snapshot.sessions.find((s) => s.id === sessionId);
+    if (found?.state === "waiting") {
+      this._dismissedWaitingIds.add(sessionId);
+      const sig = buildAskSignature(found);
+      if (sig) this._autoHandledAsks.add(sig);
+    }
+  }
+
+  selectProject(repo) {
+    if (this.selectedId) {
+      this.dismissWaitingSession(this.selectedId);
+    }
+    this.selectedProject = repo || null;
+    this.selectedId = null;
+    this.emit("update", this.getViewModel());
+  }
+
   selectSession(id) {
+    if (this.selectedId && this.selectedId !== id) {
+      this.dismissWaitingSession(this.selectedId);
+    }
     this.selectedId = id || null;
+    if (this.selectedId) {
+      const found = this.snapshot.sessions.find((s) => s.id === this.selectedId);
+      if (found) {
+        this.selectedProject = found.repo || "orca";
+        if (found.state === "waiting") {
+          this._inspectWaitingPrompts([found]);
+        }
+      }
+    }
+    this.emit("update", this.getViewModel());
+  }
+
+  goBack() {
+    if (this.selectedId) {
+      this.dismissWaitingSession(this.selectedId);
+      this.selectedId = null;
+    } else if (this.selectedProject) {
+      this.selectedProject = null;
+    }
     this.emit("update", this.getViewModel());
   }
 
   clearSelection() {
+    if (this.selectedId) {
+      this.dismissWaitingSession(this.selectedId);
+    }
     this.selectedId = null;
+    this.selectedProject = null;
     this.emit("update", this.getViewModel());
+  }
+
+  maybeAutoEnterAsk(sessions = this.snapshot.sessions) {
+    const waitingIds = new Set(sessions.filter((s) => s.state === "waiting").map((s) => s.id));
+    for (const id of this._dismissedWaitingIds) {
+      if (!waitingIds.has(id)) this._dismissedWaitingIds.delete(id);
+    }
+    for (const sig of this._autoHandledAsks) {
+      const id = sig.split("::")[0];
+      if (!waitingIds.has(id)) this._autoHandledAsks.delete(sig);
+    }
+
+    if (!this.autoEnterAsk) return null;
+
+    // Do not interrupt if the user is already viewing an interactive ask session
+    const current = this.selectedId ? sessions.find((s) => s.id === this.selectedId) : null;
+    if (current && isInteractiveAskSession(current)) {
+      const curSig = buildAskSignature(current);
+      if (curSig) this._autoHandledAsks.add(curSig);
+      return null;
+    }
+
+    const candidate = sessions.find((s) => {
+      if (!isInteractiveAskSession(s)) return false;
+      if (this._dismissedWaitingIds.has(s.id)) return false;
+      const sig = buildAskSignature(s);
+      return Boolean(sig && !this._autoHandledAsks.has(sig));
+    });
+
+    if (!candidate) return null;
+
+    const sig = buildAskSignature(candidate);
+    if (sig) this._autoHandledAsks.add(sig);
+    this.selectedId = candidate.id;
+    this.selectedProject = candidate.repo || "orca";
+    this.emit("auto_focus_ask", candidate);
+    return candidate;
+  }
+
+  invalidateAskPrompt(sessionId) {
+    if (!sessionId) return;
+    this._askPromptCache.delete(sessionId);
+  }
+
+  _applyCachedAskPrompts(sessions) {
+    const waitingIds = new Set();
+    for (const s of sessions) {
+      if (s.state !== "waiting") continue;
+      waitingIds.add(s.id);
+      const cached = this._askPromptCache.get(s.id);
+      if (cached?.askPrompt) {
+        s.askPrompt = cached.askPrompt;
+        if (cached.askPrompt.kind === "question") {
+          s.statusText = "等待回应";
+        }
+      }
+    }
+    for (const id of this._askPromptCache.keys()) {
+      if (!waitingIds.has(id)) {
+        this._askPromptCache.delete(id);
+      }
+    }
+  }
+
+  _inspectWaitingPrompts(sessions) {
+    const now = Date.now();
+    for (const s of sessions) {
+      if (s.state !== "waiting") continue;
+      if (this._inspectingAskIds.has(s.id)) continue;
+      const cached = this._askPromptCache.get(s.id);
+      const ttl = s.id === this.selectedId ? 1500 : 3500;
+      if (cached && now - cached.fetchedAt < ttl) continue;
+
+      this._inspectingAskIds.add(s.id);
+      const knownHandle = this.resolveTerminalHandle ? this.resolveTerminalHandle(s.paneKey || s.id) : null;
+      inspectWaitingSessionPrompt(s, {
+        orcaBin: this.orcaBin,
+        orcaHost: this.orcaHost,
+        knownHandle,
+      })
+        .then((prompt) => {
+          this._inspectingAskIds.delete(s.id);
+          if (this._stopped) return;
+          const prevSig = JSON.stringify(this._askPromptCache.get(s.id)?.askPrompt || null);
+          const nextSig = JSON.stringify(prompt || null);
+          this._askPromptCache.set(s.id, { askPrompt: prompt, fetchedAt: Date.now() });
+
+          if (prevSig !== nextSig) {
+            const live = this.snapshot.sessions.find((x) => x.id === s.id && x.state === "waiting");
+            if (live) {
+              live.askPrompt = prompt;
+              if (prompt?.kind === "question") {
+                live.statusText = "等待回应";
+              }
+              this.maybeAutoEnterAsk(this.snapshot.sessions);
+              this.emit("update", this.getViewModel());
+            }
+          }
+        })
+        .catch(() => {
+          this._inspectingAskIds.delete(s.id);
+        });
+    }
   }
 
   _recordSteps(sessions, now) {
@@ -351,8 +598,19 @@ export class OrcaMonitor extends EventEmitter {
     if (!this.selectedId) return null;
     const found = this.snapshot.sessions.find((s) => s.id === this.selectedId);
     if (!found) {
-      // Selected session completed or disappeared -> auto-return to active list
+      // Selected session disappeared -> fall back to its project session list (L2)
       this.selectedId = null;
+      return null;
+    }
+    return found;
+  }
+
+  getSelectedProject(projects) {
+    if (!this.selectedProject) return null;
+    const found = projects.find((p) => p.repo === this.selectedProject);
+    if (!found) {
+      // Selected project has no remaining sessions -> fall back to L1 projects list
+      this.selectedProject = null;
       return null;
     }
     return found;
@@ -360,10 +618,22 @@ export class OrcaMonitor extends EventEmitter {
 
   getViewModel() {
     const sessions = this.snapshot.sessions;
+    const projects = Array.isArray(this.snapshot.projects)
+      ? this.snapshot.projects
+      : groupSessionsByProject(sessions);
     const selected = this.getSelectedSession();
-    const focused = selected || sessions[0] || null;
+    if (selected) {
+      this.selectedProject = selected.repo || "orca";
+    }
+    const selectedProject = this.getSelectedProject(projects);
+    const projectSessions = selectedProject ? selectedProject.sessions : [];
+    const mode = selected ? "detail" : selectedProject ? "project_sessions" : "projects";
+    const focused = selected || selectedProject?.topSession || projects[0]?.topSession || sessions[0] || null;
     return {
-      mode: selected ? "detail" : "list",
+      mode,
+      projects,
+      selectedProject,
+      projectSessions,
       sessions,
       selected,
       focused,
@@ -400,6 +670,7 @@ export class OrcaMonitor extends EventEmitter {
           const now = Date.now();
           const parsed = JSON.parse(stdout);
           const next = parseOrcaWorktreePs(parsed, now);
+          this._applyCachedAskPrompts(next.sessions);
           this._recordSteps(next.sessions, now);
 
           const newlyAlerted = [];
@@ -419,10 +690,13 @@ export class OrcaMonitor extends EventEmitter {
             error: null,
           };
 
+          this.maybeAutoEnterAsk(next.sessions);
+
           if (newlyAlerted.length > 0) {
             this.emit("attention", newlyAlerted);
           }
           this.emit("update", this.getViewModel());
+          this._inspectWaitingPrompts(next.sessions);
         } catch (parseErr) {
           this.snapshot = {
             ...this.snapshot,
